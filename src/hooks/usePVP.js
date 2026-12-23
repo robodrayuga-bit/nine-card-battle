@@ -5,10 +5,43 @@ function generateRoomId() {
   return Math.random().toString(36).substring(2, 8).toUpperCase();
 }
 
-// 通信に乗せない: アップロード画像(data:...)は除去して複製する
-function stripImages(obj) {
-  return JSON.parse(JSON.stringify(obj, (k, v) =>
-    (k === "image" && typeof v === "string" && v.startsWith("data:")) ? null : v));
+// 通信量を抑える: カード自体のアップロード画像(data:...)は除去する。
+// オリジナル設定のイラストは、keepOverlaySide で指定した陣営分だけ残す
+// （部屋作成時はホスト分、入室時はゲスト分を1回だけ送り、
+//   以後の pushState では名前だけ送って画像は受信側で補う）。
+function stripImages(obj, keepOverlaySide = null) {
+  const clone = JSON.parse(JSON.stringify(obj));
+  const stripCard = c => {
+    if (c && typeof c.image === "string" && c.image.startsWith("data:")) c.image = null;
+    if (c?.src) stripCard(c.src);
+  };
+  ["playerDeck", "aiDeck", "playerHand", "aiHand", "playerGrave", "aiGrave"]
+    .forEach(k => (clone[k] || []).forEach(stripCard));
+  ["blue", "red"].forEach(side =>
+    (clone.board?.[side] || []).forEach(col => (col || []).forEach(stripCard)));
+  if (clone.overlays) {
+    for (const side of ["blue", "red"]) {
+      if (side === keepOverlaySide) continue;
+      for (const entry of Object.values(clone.overlays[side] || {})) {
+        if (entry) delete entry.image;
+      }
+    }
+  }
+  return clone;
+}
+
+// 省略されたオリジナル画像を、既知の状態から補う
+function restoreOverlayImages(state, known) {
+  if (!state) return state;
+  const overlays = { blue: { ...(state.overlays?.blue || {}) }, red: { ...(state.overlays?.red || {}) } };
+  for (const side of ["blue", "red"]) {
+    for (const [id, entry] of Object.entries(known?.overlays?.[side] || {})) {
+      if (entry?.image && overlays[side][id] && !overlays[side][id].image) {
+        overlays[side][id] = { ...overlays[side][id], image: entry.image };
+      }
+    }
+  }
+  return { ...state, overlays };
 }
 
 export function usePVP(onStateUpdate) {
@@ -147,7 +180,7 @@ export function usePVP(onStateUpdate) {
 
         const { error: err } = await supabase.from("rooms").insert({
           id,
-          state: stripImages({ ...initialState, rev: 0 }),
+          state: stripImages({ ...initialState, rev: 0 }, "blue"),
           host_id: "host",
           status: "waiting",
           updated_by: "host",
@@ -177,7 +210,7 @@ export function usePVP(onStateUpdate) {
     }
   }
 
-  async function joinRoom(id, guestDeck, guestHand, guestGenerator, guestCoreSkin) {
+  async function joinRoom(id, guestDeck, guestHand, guestGenerator, guestCoreSkin, guestOverlays) {
     if (busyRef.current) return null;
     busyRef.current = true;
     try {
@@ -206,6 +239,7 @@ export function usePVP(onStateUpdate) {
       const board = data.state?.board;
       const newState = stripImages({
         ...data.state,
+        overlays: { blue: data.state?.overlays?.blue || {}, red: guestOverlays || {} },
         board: guestCoreSkin && board?.red?.[1]?.[0]
           ? { ...board, red: board.red.map((col, i) => (i === 1
               ? col.map((u, j) => (j === 0 ? { ...u, skin: guestCoreSkin } : u))
@@ -217,7 +251,7 @@ export function usePVP(onStateUpdate) {
         aiGrave: [],
         aiGenerator: guestGenerator || "water",
         rev: (data.state?.rev || 0) + 1,
-      });
+      }, "red");
 
       // status='waiting' の場合のみ更新（2人が同時に入室できないように）
       const { data: updated, error: err2 } = await supabase.from("rooms").update({
@@ -247,7 +281,10 @@ export function usePVP(onStateUpdate) {
         latestState = lastStateRef.current;
       }
       revRef.current = Math.max(revRef.current, latestState.rev || 0);
-      return latestState;
+      // 自分が知っている画像（ホスト分は入室前の取得、ゲスト分は自分の設定）で補う
+      return restoreOverlayImages(
+        restoreOverlayImages(latestState, data.state),
+        { overlays: { red: guestOverlays || {} } });
     } finally {
       busyRef.current = false;
     }

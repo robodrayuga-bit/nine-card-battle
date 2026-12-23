@@ -7,6 +7,7 @@ import { rowToCoord } from '../engine/battle.js';
 import { getEffectiveCost } from '../engine/effects.js';
 import { GENERATOR_INFO } from '../constants/index.js';
 import { skillReady } from '../engine/skills.js';
+import { applyOverlay } from '../engine/overlays.js';
 
 const PHASE_LABEL = { summon: "召喚", action: "行動" };
 const isSpellCard = c => c.type === "spell" || c.type === "magic";
@@ -234,6 +235,7 @@ export function BattleScreen({
             onCellClick={onCellClick}
             onDragOver={handleDragOver} onDrop={handleDrop} onDragLeave={handleDragLeave}
             flipped={pvpRole === "guest"}
+            overlays={battle.overlays || null}
           />
         </div>
 
@@ -286,6 +288,7 @@ export function BattleScreen({
           onTouchDragMove={onTouchDragMove}
           onTouchDragEnd={onTouchDragEnd}
           selectedGrowth={selectedGrowth} onGrowthSelect={onGrowthSelect}
+          overlays={battle.overlays?.[viewSide] || null}
         />
 
         <div className="mt-1 bg-gray-50 border border-black p-1.5 text-xs text-gray-700 overflow-y-auto flex-shrink-0" style={{ maxHeight: "2.6rem" }}>
@@ -300,11 +303,12 @@ export function BattleScreen({
       {ghost && (
         <div className="fixed pointer-events-none z-[70]"
           style={{ left: ghost.x - 30, top: ghost.y - 100, width: 59, height: 86, opacity: 0.9 }}>
+          {(() => { const oc = applyOverlay(ghost.card, battle.overlays?.[viewSide]); return (
           <CardFace
-            card={{ ...ghost.card, cost: costOf(ghost.card) }}
-            image={cardImages?.[ghost.card.id] || ghost.card.image}
+            card={{ ...oc, cost: costOf(ghost.card) }}
+            image={oc.image || cardImages?.[ghost.card.id] || ghost.card.image}
             skin={ghost.card.skin || null}
-          />
+          />); })()}
         </div>
       )}
     </div>

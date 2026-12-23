@@ -2,6 +2,7 @@ import { UnitCell } from './CardDesign.jsx';
 import { rowToCoord, getAttackTargets, getMovable } from '../engine/battle.js';
 import { skillReady } from '../engine/skills.js';
 import { clickSuppressed } from './zoomContext.js';
+import { applyOverlay } from '../engine/overlays.js';
 
 const CELL = 90;
 const COLS = 3;
@@ -15,7 +16,7 @@ export function Board({
   mode, turn, firstPlayer,
   draggingCard, onCellClick, onDragOver, onDrop, onDragLeave,
   dropPreview, playerGrave, aiGrave, playerDeck, aiDeck,
-  flipped = false, canAct = true,
+  flipped = false, canAct = true, overlays = null,
 }) {
   const enem = active === "blue" ? "red" : "blue";
   const turn1block = turn === 1 && active === firstPlayer;
@@ -150,7 +151,7 @@ export function Board({
                   )}
                   {unit && (
                     <div className="absolute inset-0 flex items-center justify-center">
-                      <UnitCell unit={unit} pushed={pushedUnits.has(unit.uid)}/>
+                      <UnitCell unit={applyOverlay(unit, overlays?.[side])} pushed={pushedUnits.has(unit.uid)}/>
                     </div>
                   )}
                 </div>

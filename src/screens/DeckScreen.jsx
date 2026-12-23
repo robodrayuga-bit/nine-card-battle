@@ -1,19 +1,20 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { ATTR_LABELS, GENERATOR_INFO, TYPES } from '../constants/index.js';
 import { CardGrid } from '../components/CardDesign.jsx';
 import { SkinPreview } from '../components/SkinFrame.jsx';
 import { getOwnedSkins, getDeckSkins, setCardSkin, getUsedSkinIds, pruneDeckSkins, renameDeckSkins, getSkinName } from '../skins/skinManager.js';
 import { isSealed } from '../engine/customCards.js';
+import { applyOverlay, compressImageFile, sanitizeOverlays } from '../engine/overlays.js';
 
 const DECK_SIZE = 15;
-const EMPTY_DECK = { name: "", counts: {}, generator: "water" };
+const EMPTY_DECK = { name: "", counts: {}, generator: "water", overlays: {} };
 const CORE_ENTRY = { id: "core", name: "コア", cost: 0, hp: 10, atk: 0, type: "unit", attr: "none", tags: [], desc: "" };
 
 export function DeckScreen({ cardPool, cardImages, onBack, activeDeck, onActiveDeckChange }) {
   const [decks, setDecks] = useState(() => {
     try { const p = JSON.parse(localStorage.getItem("decks") || "[]"); return Array.isArray(p) ? p : []; } catch { return []; }
   });
-  const [editing, setEditing] = useState({ ...EMPTY_DECK, ...(activeDeck || {}), counts: { ...(activeDeck?.counts || {}) } });
+  const [editing, setEditing] = useState({ ...EMPTY_DECK, ...(activeDeck || {}), counts: { ...(activeDeck?.counts || {}) }, overlays: sanitizeOverlays(activeDeck?.overlays) });
   const [editingIdx, setEditingIdx] = useState(null);
 
   // スキン関連
@@ -64,7 +65,7 @@ export function DeckScreen({ cardPool, cardImages, onBack, activeDeck, onActiveD
   }
 
   function loadDeck(idx) {
-    setEditing({ ...EMPTY_DECK, ...decks[idx], counts: { ...(decks[idx]?.counts || {}) } });
+    setEditing({ ...EMPTY_DECK, ...decks[idx], counts: { ...(decks[idx]?.counts || {}) }, overlays: sanitizeOverlays(decks[idx]?.overlays) });
     setEditingIdx(idx);
     onActiveDeckChange(decks[idx]);
   }
@@ -104,6 +105,31 @@ export function DeckScreen({ cardPool, cardImages, onBack, activeDeck, onActiveD
   function removeSkinFromCard(key) {
     setCardSkin(key, null);
     refreshSkins();
+  }
+
+  // オリジナル設定（名前・イラストの上書き。設定しなければ初期のまま）
+  const overlayImgRef = useRef(null);
+  const overlayTargetRef = useRef(null);
+  function setOverlay(cardId, patch) {
+    setEditing(e => {
+      const overlays = { ...(e.overlays || {}) };
+      const next = { ...(overlays[cardId] || {}), ...patch };
+      if (!next.name) delete next.name;
+      if (!next.image) delete next.image;
+      if (next.name || next.image) overlays[cardId] = next;
+      else delete overlays[cardId];
+      return { ...e, overlays };
+    });
+  }
+  async function handleOverlayImage(file) {
+    const cardId = overlayTargetRef.current;
+    if (!file || cardId == null) return;
+    try {
+      const dataUrl = await compressImageFile(file);
+      setOverlay(cardId, { image: dataUrl });
+    } catch {
+      alert("画像を読み込めませんでした");
+    }
   }
 
   const filtered = cardPool.filter(c => {
@@ -222,7 +248,7 @@ export function DeckScreen({ cardPool, cardImages, onBack, activeDeck, onActiveD
                   onClick={() => setSkinTargetKey(skinTargetKey === key ? null : key)}
                   className={`flex flex-col items-center gap-0.5 p-0.5 border ${skinTargetKey === key ? "border-black bg-gray-50" : "border-gray-200"}`}>
                   <div className="w-full pointer-events-none">
-                    <CardGrid card={card} image={cardImages?.[card.id] || card.image} skin={skin}/>
+                    {(() => { const oc = applyOverlay(card, editing.overlays); return <CardGrid card={oc} image={oc.image || cardImages?.[card.id] || card.image} skin={skin}/>; })()}
                   </div>
                   <span style={{ fontSize: "0.4rem" }} className="truncate w-full text-center">
                     {skin ? getSkinName(skin) : "スキンなし"}
@@ -231,6 +257,62 @@ export function DeckScreen({ cardPool, cardImages, onBack, activeDeck, onActiveD
               );
             })}
           </div>
+        </div>
+
+
+        {/* オリジナル設定（デッキ内カードの名前・イラスト上書き） */}
+        <div className="border border-black p-2 mb-3">
+          <div className="text-xs font-bold mb-1">オリジナル設定（名前・イラスト）</div>
+          <div className="text-xs text-gray-500 mb-2">
+            デッキのカードに自分の名前とイラストを設定できます。設定しなければ初期のままです。
+            性能は変わらず、相手の画面にも表示されます（元のカード名は長押し拡大で確認できます）。保存ボタンで確定します。
+          </div>
+          <input type="file" accept="image/*" className="hidden" ref={overlayImgRef}
+            onChange={e => { handleOverlayImage(e.target.files?.[0]); e.target.value = ""; }}/>
+          {cardPool.filter(c => (editing.counts?.[c.id] || 0) > 0).length === 0 && (
+            <div className="text-xs text-gray-400 text-center py-2">デッキにカードを入れると設定できます</div>
+          )}
+          <div className="flex flex-col gap-2">
+            {cardPool.filter(c => (editing.counts?.[c.id] || 0) > 0).map(c => {
+              const ov = editing.overlays?.[c.id] || {};
+              const oc = applyOverlay(c, editing.overlays);
+              return (
+                <div key={c.id} className="flex gap-2 items-start border border-gray-200 p-1.5">
+                  <div style={{ width: 59 }} className="flex-shrink-0 pointer-events-none">
+                    <CardGrid card={oc} image={oc.image || cardImages?.[c.id] || c.image}/>
+                  </div>
+                  <div className="flex-1 flex flex-col gap-1 min-w-0">
+                    <div className="text-xs text-gray-500 truncate">元のカード: {c.name}（×{editing.counts[c.id]}）</div>
+                    <input
+                      className="w-full border border-black px-2 py-1 text-sm"
+                      placeholder="オリジナル名（空欄なら初期のまま）"
+                      maxLength={20}
+                      value={ov.name || ""}
+                      onChange={e => setOverlay(c.id, { name: e.target.value ? e.target.value.replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 20) : null })}
+                    />
+                    <div className="flex gap-1">
+                      <button className="flex-1 border border-black text-xs py-1"
+                        onClick={() => { overlayTargetRef.current = c.id; overlayImgRef.current?.click(); }}>
+                        {ov.image ? "イラスト変更" : "イラスト設定"}
+                      </button>
+                      {(ov.name || ov.image) && (
+                        <button className="border border-gray-300 text-xs px-2 py-1"
+                          onClick={() => setOverlay(c.id, { name: null, image: null })}>
+                          リセット
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          {Object.keys(editing.overlays || {}).length > 0 && (
+            <button className="w-full border border-black text-xs py-1 mt-2"
+              onClick={() => setEditing(e => ({ ...e, overlays: {} }))}>
+              オリジナル設定を全てリセット
+            </button>
+          )}
         </div>
 
         {/* 検索フィルター */}

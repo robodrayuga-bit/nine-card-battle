@@ -11,6 +11,7 @@ import { makeUnitFromCard } from './engine/effects.js';
 import { buildDeck, applyTurnStart } from './engine/battle.js';
 import { getDeckSkins, getOwnedSkins } from './skins/skinManager.js';
 import { validateCustomCard, validateBattleCards, isSealed } from './engine/customCards.js';
+import { sanitizeOverlays, sanitizeBattleOverlays, mergeOverlayImages } from './engine/overlays.js';
 
 const DECK_SIZE = 15;
 
@@ -47,6 +48,7 @@ export default function App() {
   const deckCounts = activeDeck?.counts || { 1: DECK_SIZE };
   const playerGenerator = activeDeck?.generator || "water";
   const deckName = activeDeck?.name || "noname";
+  const myOverlays = sanitizeOverlays(activeDeck?.overlays);
   const deckTotal = Object.values(deckCounts).reduce((a, b) => a + b, 0);
 
   function deckOk() {
@@ -115,7 +117,7 @@ export default function App() {
     setConfirmLeave, setBattle,
   } = useBattle(
     cardPool, deckCounts, playerGenerator, handleAction,
-    getDeckSkins(), getOwnedSkins(), deckName
+    getDeckSkins(), getOwnedSkins(), deckName, myOverlays
   );
   battleRef.current = battle;
 
@@ -130,9 +132,12 @@ export default function App() {
         return;
       }
       setRejectMsg("");
+      // オリジナル設定は検証してから受け取る（画像は省略される分を前回分で補う）
+      const overlays = mergeOverlayImages(battleRef.current?.overlays, newState.overlays);
       // 受信した状態は送信し返さない（push は自分の操作時のみ）
       setBattle({
         ...newState,
+        overlays,
         selectedUnit: null, selectedSpell: null,
         selectedGrowth: null, selectedAbility: null,
       });
@@ -174,6 +179,7 @@ export default function App() {
         turn: 1, active: "blue", firstPlayer: "blue",
         playerGenerator, aiGenerator: "water",
         mode: "pvp", phase: "summon",
+        overlays: { blue: myOverlays, red: {} },
         selectedUnit: null, selectedSpell: null, selectedGrowth: null, selectedAbility: null,
         log: ["バトル開始！"], gameOver: null,
       };
@@ -194,7 +200,7 @@ export default function App() {
     try {
       const myDeck = withSkins(buildDeck(cardPool, deckCounts));
       const myHand = myDeck.splice(0, 4);
-      const state = await joinRoom(id, myDeck, myHand, playerGenerator, coreSkin());
+      const state = await joinRoom(id, myDeck, myHand, playerGenerator, coreSkin(), myOverlays);
       if (state && !validateBattleCards(state, INITIAL_CARDS).ok) {
         alert(`相手のデッキに使えないカードがあります: ${validateBattleCards(state, INITIAL_CARDS).reason}`);
         leaveRoom();
@@ -205,6 +211,7 @@ export default function App() {
         if (cs && state.board?.red?.[1]?.[0]) state.board.red[1][0].skin = cs;
         const guestState = {
           ...state, aiGenerator: playerGenerator, firstPlayer: "blue",
+          overlays: sanitizeBattleOverlays(state.overlays),
           selectedUnit: null, selectedSpell: null, selectedGrowth: null, selectedAbility: null,
         };
         // 購読中にホストの初手を受信済みなら、古い入室直後の状態で上書きしない

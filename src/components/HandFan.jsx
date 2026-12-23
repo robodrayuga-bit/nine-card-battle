@@ -1,6 +1,7 @@
 import { CardFace } from './CardDesign.jsx';
 import { clickSuppressed } from './zoomContext.js';
 import { TYPES } from '../constants/index.js';
+import { applyOverlay } from '../engine/overlays.js';
 
 const isTouch = typeof window !== "undefined"
   && ("ontouchstart" in window || (navigator.maxTouchPoints || 0) > 0);
@@ -10,7 +11,7 @@ export function HandFan({
   cardImages, costOf,
   onDragStart, onDragEnd,
   onTouchDragStart, onTouchDragMove, onTouchDragEnd,
-  selectedGrowth, onGrowthSelect,
+  selectedGrowth, onGrowthSelect, overlays = null,
 }) {
   const inGrowthMode = !!selectedGrowth;
   const gEffect = selectedGrowth?.unit?.effect;
@@ -77,11 +78,12 @@ export function HandFan({
             }}
           >
             <div className={`w-full h-full rounded-md ${usable ? "ring-2 ring-black shadow-lg" : "ring-1 ring-gray-300"}`}>
+              {(() => { const oc = applyOverlay(card, overlays); return (
               <CardFace
-                card={{ ...card, cost: eff }}
-                image={cardImages?.[card.id] || card.image}
+                card={{ ...oc, cost: eff }}
+                image={oc.image || cardImages?.[card.id] || card.image}
                 skin={card.skin || null}
-              />
+              />); })()}
             </div>
           </div>
         );

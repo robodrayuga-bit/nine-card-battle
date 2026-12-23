@@ -81,7 +81,7 @@ function runSkill(prev, col, idx) {
   return prev;
 }
 
-function initBattle(mode, cardPool, deckCounts, playerGenerator, deckSkins, ownedSkins, deckName) {
+function initBattle(mode, cardPool, deckCounts, playerGenerator, deckSkins, ownedSkins, deckName, myOverlays) {
   const name = deckName || "noname";
   const pDeck = buildDeck(cardPool, deckCounts);
   const rDeck = buildDeck(cardPool, deckCounts);
@@ -111,13 +111,15 @@ function initBattle(mode, cardPool, deckCounts, playerGenerator, deckSkins, owne
     turn: 1, active: "blue", firstPlayer: "blue",
     playerGenerator, aiGenerator: "water",
     mode, phase: "summon",
+    // オリジナル設定: 自分は青。1人回しは両側同じデッキなので両方に適用、AI戦は相手なし
+    overlays: { blue: myOverlays || {}, red: mode === "solo" ? (myOverlays || {}) : {} },
     ...CLEAR_SEL,
     log: ["バトル開始！"], gameOver: null,
   };
   return applyTurnStart(state, "blue", playerGenerator);
 }
 
-export function useBattle(cardPool, deckCounts, playerGenerator, onAction, deckSkins, ownedSkins, deckName) {
+export function useBattle(cardPool, deckCounts, playerGenerator, onAction, deckSkins, ownedSkins, deckName, myOverlays) {
   const [battle, setBattle] = useState(null);
   const [confirmLeave, setConfirmLeave] = useState(false);
   const push = () => setTimeout(() => onAction?.(), 50);
@@ -161,7 +163,7 @@ export function useBattle(cardPool, deckCounts, playerGenerator, onAction, deckS
 
   function startBattle(mode) {
     setConfirmLeave(false);
-    setBattle(initBattle(mode, cardPool, deckCounts, playerGenerator, deckSkins, ownedSkins, deckName));
+    setBattle(initBattle(mode, cardPool, deckCounts, playerGenerator, deckSkins, ownedSkins, deckName, myOverlays));
   }
 
   function requestBack() {
