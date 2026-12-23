@@ -128,8 +128,10 @@ function growUnit(state, me, col, uid, handIndex) {
   const hand = [...state[mk.hand]];
   const card = hand[handIndex];
   const e = gu.effect;
+  if (e?.action !== "growth" || gu.acted || gu.summonedTurn === state.turn) return state;
   const attrs = Array.isArray(e.filter?.attr) ? e.filter.attr : [e.filter?.attr];
-  if (!card || !attrs.includes(card.attr) || card.cost > (e.maxCost ?? 99)) return state;
+  // スペル/魔法は成長先にできない
+  if (!card || isSpell(card) || !attrs.includes(card.attr) || card.cost > (e.maxCost ?? 99)) return state;
 
   const grave = [...(state[mk.grave] || []), unitToCard(board[me][col].splice(gi, 1)[0])];
   const nu = makeUnitFromCard(card);
@@ -144,6 +146,7 @@ function growUnit(state, me, col, uid, handIndex) {
 }
 
 function moveUnit(state, me, col, idx, dest) {
+  if (dest.col !== col && state.board[me][dest.col].length >= 3) return state;
   const board = cloneBoard(state.board);
   const unit = board[me][col].splice(idx, 1)[0];
   if (!unit) return state;
@@ -259,6 +262,7 @@ function greedy(state, me, stage, maxIter) {
 
 // 1ターン分の行動を決めて、行動後の状態を返す
 export function planTurn(state, me) {
+  if (state.gameOver) return { ...state, log: [...state.log] };
   let s = { ...state, log: [...state.log] };
   s = greedy(s, me, "summon", 25);
   if (!s.gameOver) s = greedy(s, me, "action", 40);

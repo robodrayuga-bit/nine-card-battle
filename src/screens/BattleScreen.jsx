@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, useEffect } from 'react';
 import { Zap } from 'lucide-react';
 import { Board } from '../components/Board.jsx';
 import { HandFan } from '../components/HandFan.jsx';
@@ -7,6 +7,7 @@ import { rowToCoord } from '../engine/battle.js';
 import { getEffectiveCost } from '../engine/effects.js';
 import { GENERATOR_INFO } from '../constants/index.js';
 import { skillReady } from '../engine/skills.js';
+import { applyOverlay } from '../engine/overlays.js';
 
 const PHASE_LABEL = { summon: "召喚", action: "行動" };
 const isSpellCard = c => c.type === "spell" || c.type === "magic";
@@ -26,10 +27,10 @@ export function BattleScreen({
   const turn1block = turn === 1 && active === firstPlayer;
 
   const viewSide = isPvp ? myColor : mode === "solo" ? active : "blue";
-  const myHand  = viewSide === "blue" ? battle.playerHand : battle.aiHand;
+  const myHand  = (viewSide === "blue" ? battle.playerHand : battle.aiHand) || [];
   const myCost  = viewSide === "blue" ? battle.playerCost : battle.aiCost;
   const myGrave = (viewSide === "blue" ? battle.playerGrave : battle.aiGrave) || [];
-  const oppHand = viewSide === "blue" ? battle.aiHand : battle.playerHand;
+  const oppHand = (viewSide === "blue" ? battle.aiHand : battle.playerHand) || [];
   const oppCost = viewSide === "blue" ? battle.aiCost : battle.playerCost;
   const gen = viewSide === "blue" ? battle.playerGenerator : battle.aiGenerator;
   const genInfo = GENERATOR_INFO[gen] || GENERATOR_INFO.water;
@@ -52,7 +53,7 @@ export function BattleScreen({
   function computePreview(card, row, col) {
     if (isSpellCard(card) || phase !== "summon") { setDropPreview(null); return; }
     const { side, idx } = rowToCoord(row);
-    const len = board[active][col].length;
+    const len = (board?.[active]?.[col] || []).length;
     if (side !== active || myCost < costOf(card) || len >= 3) { setDropPreview(null); return; }
     setDropPreview({ col, insertIdx: card.type === "facility" ? Math.min(idx, len) : len });
   }
@@ -74,13 +75,20 @@ export function BattleScreen({
     if (e.currentTarget.contains(e.relatedTarget)) return;
     setDropPreview(null);
   }
+  // 満列・自陣外・召喚フェーズ外へのユニット/施設ドロップは召喚しない（プレビューなしでも発動しない）
+  function canDropSummon(card, row, col) {
+    if (isSpellCard(card)) return true;
+    if (phase !== "summon") return false;
+    const { side } = rowToCoord(row);
+    return side === active && (board?.[active]?.[col] || []).length < 3;
+  }
   function handleDrop(e, row, col) {
     e.preventDefault();
     e.stopPropagation();
     setDropPreview(null);
     const dc = dragRef.current;
     if (!dc) return;
-    onSummon(dc.index, row, col);
+    if (canDropSummon(dc.card, row, col)) onSummon(dc.index, row, col);
     setDraggingCard(null); dragRef.current = null;
   }
   // 盤面の余白に落とした場合: 魔法のみ使用
@@ -123,11 +131,29 @@ export function BattleScreen({
     setGhost(null); setDraggingCard(null); setDropPreview(null);
     if (!t || !t.active || x == null) return;   // タップ・キャンセルは何もしない
     const c = cellAt(x, y);
-    if (c) onSummon(t.i, c.row, c.col);
+    if (c && canDropSummon(t.card, c.row, c.col)) onSummon(t.i, c.row, c.col);
     else if (isSpellCard(t.card) && inBoard(x, y)) onSummon(t.i, -1, -1);
   }
 
   const cancelIfBackground = e => { if (e.target === e.currentTarget) onCellClick(-1, -1); };
+
+  // 1画面に収める: 設計サイズ 384x800 を画面に合わせて縮小する（文字は大きくしない）
+  const DESIGN_W = 384, DESIGN_H = 800;
+  const [fit, setFit] = useState(1);
+  useEffect(() => {
+    const calc = () => {
+      const w = window.visualViewport?.width || window.innerWidth;
+      const h = window.visualViewport?.height || window.innerHeight;
+      setFit(Math.min(1, w / DESIGN_W, h / DESIGN_H));
+    };
+    calc();
+    window.addEventListener('resize', calc);
+    window.visualViewport?.addEventListener('resize', calc);
+    return () => {
+      window.removeEventListener('resize', calc);
+      window.visualViewport?.removeEventListener('resize', calc);
+    };
+  }, []);
 
   let resultText = null;
   if (isGameOver) {
@@ -141,10 +167,10 @@ export function BattleScreen({
   if (isGameOver) guideText = "";
   else if (handDisabled) guideText = "相手のターン…";
   else if (selectedAbility) guideText = "入れ替える壁をタップ";
-  else if (selectedSpell) guideText = `${selectedSpell.card.name}: 対象をタップ`;
+  else if (selectedSpell) guideText = `${selectedSpell.card?.name || "スペル"}: 対象をタップ`;
   else if (selectedGrowth) guideText = "成長で出す手札のカードをタップ";
   else if (draggingCard) guideText = isSpellCard(draggingCard.card) ? "盤面で離すと使用 / 外で離すとキャンセル" : "＋マスへドロップ（ユニットは最後尾）";
-  else if (phase === "summon") guideText = "";
+  else if (phase === "summon") guideText = "カードを長押しで拡大表示";
       else if (selUnit && skillReady(selUnit)) guideText = "もう一度タップでスキル発動 / 他をタップでキャンセル";
   else if (turn1block) guideText = "先行1T目は移動・攻撃不可";
   else if (selectedUnit) guideText = "緑=移動先 / 橙=攻撃先 / 他タップでキャンセル";
@@ -156,9 +182,15 @@ export function BattleScreen({
     : (active === "blue" ? "あなたの番" : "相手の番");
 
   return (
-    <div className="h-screen bg-white text-black px-2 py-2 flex flex-col select-none overflow-hidden"
+    <div className="bg-white text-black select-none overflow-hidden flex items-start justify-center"
+      style={{ height: "100dvh" }}
       onClick={cancelIfBackground}>
-      <div className="max-w-sm w-full mx-auto flex-1 flex flex-col relative min-h-0"
+      <div style={{ width: DESIGN_W * fit, height: DESIGN_H * fit, flexShrink: 0 }}>
+      <div className="flex flex-col relative"
+        style={{
+          width: DESIGN_W, height: DESIGN_H, padding: "8px",
+          transform: `scale(${fit})`, transformOrigin: "top left",
+        }}
         onClick={cancelIfBackground}>
 
         {confirmLeave && (
@@ -176,7 +208,7 @@ export function BattleScreen({
         <div className="flex items-center justify-between mb-1 px-1 flex-shrink-0">
           <button onClick={onRequestBack} className="text-black text-xs border border-black px-2 py-1">← ロビー</button>
           <div className="text-xs font-bold">TURN {turn}/25</div>
-          <div className="text-xs font-bold">{turnLabel}</div>
+          <div className={`text-xs font-bold px-2 py-0.5 border border-black ${handDisabled ? "bg-white text-gray-500" : "bg-black text-white"}`}>{turnLabel}</div>
         </div>
 
         <div className="flex items-center justify-between text-xs mb-1 px-1 flex-shrink-0">
@@ -190,16 +222,20 @@ export function BattleScreen({
           onDragOver={e => e.preventDefault()} onDrop={handleDropBoard}>
           <Board
             board={board} active={active} phase={phase}
-            selectedUnit={selectedUnit} selectedSpell={selectedSpell}
-            selectedGrowth={selectedGrowth} selectedAbility={selectedAbility}
+            selectedUnit={handDisabled ? null : selectedUnit}
+            selectedSpell={handDisabled ? null : selectedSpell}
+            selectedGrowth={handDisabled ? null : selectedGrowth}
+            selectedAbility={handDisabled ? null : selectedAbility}
+            canAct={!handDisabled && !isGameOver}
             gameOver={isGameOver ? gameOver : null}
             mode={mode} turn={turn} firstPlayer={firstPlayer}
-            draggingCard={draggingCard} dropPreview={dropPreview}
+            draggingCard={handDisabled ? null : draggingCard} dropPreview={handDisabled ? null : dropPreview}
             playerGrave={battle.playerGrave} aiGrave={battle.aiGrave}
-            playerDeck={battle.playerDeck.length} aiDeck={battle.aiDeck.length}
+            playerDeck={battle.playerDeck?.length || 0} aiDeck={battle.aiDeck?.length || 0}
             onCellClick={onCellClick}
             onDragOver={handleDragOver} onDrop={handleDrop} onDragLeave={handleDragLeave}
             flipped={pvpRole === "guest"}
+            overlays={battle.overlays || null}
           />
         </div>
 
@@ -252,24 +288,27 @@ export function BattleScreen({
           onTouchDragMove={onTouchDragMove}
           onTouchDragEnd={onTouchDragEnd}
           selectedGrowth={selectedGrowth} onGrowthSelect={onGrowthSelect}
+          overlays={battle.overlays?.[viewSide] || null}
         />
 
         <div className="mt-1 bg-gray-50 border border-black p-1.5 text-xs text-gray-700 overflow-y-auto flex-shrink-0" style={{ maxHeight: "2.6rem" }}>
-          {[...battle.log].reverse().slice(0, 4).map((l, i) => (
+          {[...(battle.log || [])].reverse().slice(0, 4).map((l, i) => (
             <div key={i} className={i === 0 ? "text-black font-bold" : "text-gray-500"}>・{l}</div>
           ))}
         </div>
+      </div>
       </div>
 
       {/* ドラッグ中に指へ追従するカード */}
       {ghost && (
         <div className="fixed pointer-events-none z-[70]"
           style={{ left: ghost.x - 30, top: ghost.y - 100, width: 59, height: 86, opacity: 0.9 }}>
+          {(() => { const oc = applyOverlay(ghost.card, battle.overlays?.[viewSide]); return (
           <CardFace
-            card={{ ...ghost.card, cost: costOf(ghost.card) }}
-            image={cardImages?.[ghost.card.id] || ghost.card.image}
+            card={{ ...oc, cost: costOf(ghost.card) }}
+            image={oc.image || cardImages?.[ghost.card.id] || ghost.card.image}
             skin={ghost.card.skin || null}
-          />
+          />); })()}
         </div>
       )}
     </div>

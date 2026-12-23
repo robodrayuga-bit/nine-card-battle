@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { rollGacha, GACHA_TYPES } from '../skins/skinGacha.js';
-import { getOwnedSkins, addSkin } from '../skins/skinManager.js';
+import { getOwnedSkins, addSkin, getSkinName } from '../skins/skinManager.js';
 import { SkinPreview } from '../components/SkinFrame.jsx';
 
 export function SkinScreen({ onBack }) {
@@ -79,9 +79,7 @@ export function SkinScreen({ onBack }) {
             <div className="mt-3 flex items-center gap-3 border border-black p-2">
               <SkinPreview skin={lastResult} w={32} h={46}/>
               <div>
-                <div className="text-xs font-bold">
-                  {lastResult.type === GACHA_TYPES.METAL ? "金属" : "宝石"}フレームを入手！
-                </div>
+                <div className="text-xs font-bold">{getSkinName(lastResult)}を入手！</div>
               </div>
             </div>
           )}
@@ -112,8 +110,9 @@ export function SkinScreen({ onBack }) {
 
           <div className="grid gap-2" style={{gridTemplateColumns:"repeat(4,1fr)"}}>
             {filtered.map(skin => (
-              <div key={skin.instanceId} className="flex justify-center items-center">
+              <div key={skin.instanceId} className="flex flex-col justify-center items-center gap-0.5">
                 <SkinPreview skin={skin} w={36} h={52}/>
+                <span className="text-center truncate w-full" style={{ fontSize: "0.55rem" }}>{getSkinName(skin)}</span>
               </div>
             ))}
           </div>

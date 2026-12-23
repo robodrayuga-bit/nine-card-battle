@@ -2,6 +2,7 @@ import { UnitCell } from './CardDesign.jsx';
 import { rowToCoord, getAttackTargets, getMovable } from '../engine/battle.js';
 import { skillReady } from '../engine/skills.js';
 import { clickSuppressed } from './zoomContext.js';
+import { applyOverlay } from '../engine/overlays.js';
 
 const CELL = 90;
 const COLS = 3;
@@ -15,10 +16,11 @@ export function Board({
   mode, turn, firstPlayer,
   draggingCard, onCellClick, onDragOver, onDrop, onDragLeave,
   dropPreview, playerGrave, aiGrave, playerDeck, aiDeck,
-  flipped = false,
+  flipped = false, canAct = true, overlays = null,
 }) {
   const enem = active === "blue" ? "red" : "blue";
   const turn1block = turn === 1 && active === firstPlayer;
+  const sideCols = s => board?.[s] || [];
   const rowOf = i => (active === "blue" ? 3 + i : 2 - i);
 
   const attackSet = new Set();
@@ -28,9 +30,9 @@ export function Board({
   const spellSet = new Set();
 
   // 選択ユニット: 行動フェーズでは移動先（緑）と攻撃先（橙）を同時に表示
-  if (selectedUnit) {
+  if (canAct && selectedUnit) {
     const su = selectedUnit;
-    const att = board[active][su.col]?.[su.idx];
+    const att = board?.[active]?.[su.col]?.[su.idx];
     selSet.add(`${active}-${su.col}-${su.idx}`);
     if (att && phase === "action" && !turn1block && !att.acted) {
       getAttackTargets(active, su.col, su.idx, att, board)
@@ -42,30 +44,30 @@ export function Board({
   }
 
   // 成長（召喚フェーズのみ）
-  if (phase === "summon" && !gameOver && !(mode === "pve" && active === "red")) {
-    board[active].forEach((colArr, c) => colArr.forEach((u, i) => {
+  if (canAct && phase === "summon" && !gameOver && !(mode === "pve" && active === "red")) {
+    sideCols(active).forEach((colArr, c) => (colArr||[]).forEach((u, i) => {
       if (u?.effect?.action === "growth" && !u.acted && u.summonedTurn !== turn)
         growthSet.add(`${active}-${c}-${i}`);
     }));
   }
-  if (selectedGrowth) selSet.add(`${active}-${selectedGrowth.col}-${selectedGrowth.idx}`);
+  if (canAct && selectedGrowth) selSet.add(`${active}-${selectedGrowth.col}-${selectedGrowth.idx}`);
 
   // 場の能力: 入れ替え先の壁を表示
-  if (selectedAbility) {
+  if (canAct && selectedAbility) {
     selSet.add(`${active}-${selectedAbility.col}-${selectedAbility.idx}`);
-    board[active].forEach((colArr, c) => colArr.forEach((u, i) => {
+    sideCols(active).forEach((colArr, c) => (colArr||[]).forEach((u, i) => {
       if (u?.attr === "wall" && !(c === selectedAbility.col && i === selectedAbility.idx))
         spellSet.add(`${active}-${c}-${i}`);
     }));
   }
 
   // 対象指定スペルの対象候補（選択中 または ドラッグ中）
-  const dragSpell = draggingCard && (draggingCard.card.type === "spell" || draggingCard.card.type === "magic")
+  const dragSpell = canAct && draggingCard?.card && (draggingCard.card.type === "spell" || draggingCard.card.type === "magic")
     ? draggingCard.card : null;
-  const spellCard = selectedSpell?.card || dragSpell;
+  const spellCard = canAct ? (selectedSpell?.card || dragSpell) : null;
   if (spellCard) {
     const t = spellCard.targetType;
-    ["blue", "red"].forEach(s => board[s].forEach((colArr, c) => colArr.forEach((u, i) => {
+    ["blue", "red"].forEach(s => sideCols(s).forEach((colArr, c) => (colArr||[]).forEach((u, i) => {
       if (!u) return;
       const ally = s === active;
       const ok = (t === "enemy" && !ally)
@@ -79,10 +81,10 @@ export function Board({
 
   // ドロップ可能マス: ユニット=最後尾の1マス / 施設=列内どこでも
   const dropableSet = new Set();
-  if (draggingCard && !dragSpell && phase === "summon") {
+  if (canAct && draggingCard?.card && !dragSpell && phase === "summon") {
     const isFac = draggingCard.card.type === "facility";
     for (let c = 0; c < 3; c++) {
-      const len = board[active][c].length;
+      const len = (board?.[active]?.[c] || []).length;
       if (len >= 3) continue;
       if (isFac) for (let i = 0; i <= len; i++) dropableSet.add(`${rowOf(i)}-${c}`);
       else dropableSet.add(`${rowOf(len)}-${c}`);
@@ -90,8 +92,8 @@ export function Board({
   }
 
   const pushedUnits = new Set();
-  if (dropPreview) {
-    board[active][dropPreview.col]?.forEach((u, i) => {
+  if (canAct && dropPreview) {
+    board?.[active]?.[dropPreview.col]?.forEach((u, i) => {
       if (i >= dropPreview.insertIdx && u) pushedUnits.add(u.uid);
     });
   }
@@ -117,22 +119,24 @@ export function Board({
             Array.from({ length: COLS }).map((_, col) => {
               const { side, idx } = rowToCoord(row);
               const unitKey = `${side}-${col}-${idx}`;
-              const unit = board[side][col][idx];
+              const unit = board?.[side]?.[col]?.[idx];
               const isDrop = dropableSet.has(`${row}-${col}`);
               const isInsert = dropPreview && side === active && col === dropPreview.col && idx === dropPreview.insertIdx;
 
               let bg = "transparent";
-              if (selSet.has(unitKey)) bg = (selectedUnit && unit && skillReady(unit)) ? "rgba(255,190,0,0.35)" : "rgba(0,0,0,0.10)";
-              else if (attackSet.has(unitKey)) bg = "rgba(255,100,0,0.18)";
-              else if (moveSet.has(unitKey)) bg = "rgba(0,180,0,0.15)";
-              else if (spellSet.has(unitKey)) bg = "rgba(255,190,0,0.22)";
-              else if (isDrop) bg = "rgba(100,0,200,0.10)";
-              else if (growthSet.has(unitKey)) bg = "rgba(0,160,0,0.10)";
+              let ring = "none";
+              // 色面だけでなく枠線でも示す（薄い色だけだと見分けにくいため）
+              if (selSet.has(unitKey)) { bg = (selectedUnit && unit && skillReady(unit)) ? "rgba(255,190,0,0.35)" : "rgba(0,0,0,0.10)"; ring = "inset 0 0 0 3px #000"; }
+              else if (attackSet.has(unitKey)) { bg = "rgba(255,100,0,0.25)"; ring = "inset 0 0 0 3px #ea580c"; }
+              else if (moveSet.has(unitKey)) { bg = "rgba(0,180,0,0.22)"; ring = "inset 0 0 0 3px #16a34a"; }
+              else if (spellSet.has(unitKey)) { bg = "rgba(255,190,0,0.30)"; ring = "inset 0 0 0 3px #d97706"; }
+              else if (isDrop) { bg = "rgba(100,0,200,0.14)"; ring = "inset 0 0 0 2px #7c3aed"; }
+              else if (growthSet.has(unitKey)) { bg = "rgba(0,160,0,0.16)"; ring = "inset 0 0 0 2px #16a34a"; }
 
               return (
                 <div key={`${row}-${col}`}
                   data-cell="1" data-row={row} data-col={col}
-                  style={{ width: `${CELL}px`, height: `${CELL}px`, backgroundColor: bg, position: "relative", zIndex: 1 }}
+                  style={{ width: `${CELL}px`, height: `${CELL}px`, backgroundColor: bg, boxShadow: ring, position: "relative", zIndex: 1 }}
                   onClick={e => { e.stopPropagation(); if (clickSuppressed()) return; if (!gameOver) onCellClick(row, col); }}
                   onDragOver={e => onDragOver(e, row, col)}
                   onDrop={e => onDrop(e, row, col)}>
@@ -147,7 +151,7 @@ export function Board({
                   )}
                   {unit && (
                     <div className="absolute inset-0 flex items-center justify-center">
-                      <UnitCell unit={unit} pushed={pushedUnits.has(unit.uid)}/>
+                      <UnitCell unit={applyOverlay(unit, overlays?.[side])} pushed={pushedUnits.has(unit.uid)}/>
                     </div>
                   )}
                 </div>

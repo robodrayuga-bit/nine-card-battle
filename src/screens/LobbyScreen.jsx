@@ -8,6 +8,13 @@ export function LobbyScreen({
   pvpStatus, roomId, error,
   inputRoomId, setInputRoomId,
 }) {
+  const [pending, setPending] = useState(false);
+  // 作成/入室の二重クリックで孤立ルームを作らない
+  async function guard(fn) {
+    if (pending) return;
+    setPending(true);
+    try { await fn(); } finally { setPending(false); }
+  }
   const [helpOpen, setHelpOpen] = useState(false);
   const [pvpOpen, setPvpOpen] = useState(false);
 
@@ -56,7 +63,7 @@ export function LobbyScreen({
               <div className="border-t border-black p-3 space-y-3">
                 {pvpStatus === "idle" && (
                   <>
-                    <button onClick={onCreateRoom} disabled={canNotStart}
+                    <button onClick={() => guard(onCreateRoom)} disabled={canNotStart || pending}
                       className="w-full bg-white hover:bg-gray-100 font-bold py-2 border border-black text-sm disabled:opacity-40">
                       部屋を作る（ホスト）
                     </button>
@@ -68,7 +75,7 @@ export function LobbyScreen({
                         onChange={e => setInputRoomId(e.target.value.toUpperCase())}
                         maxLength={6}
                       />
-                      <button onClick={() => onJoinRoom(inputRoomId)} disabled={canNotStart || !inputRoomId}
+                      <button onClick={() => guard(() => onJoinRoom(inputRoomId))} disabled={canNotStart || pending || !inputRoomId}
                         className="bg-white hover:bg-gray-100 font-bold px-3 border border-black text-sm disabled:opacity-40">
                         入室
                       </button>
@@ -94,7 +101,7 @@ export function LobbyScreen({
                     <div className="text-green-600 font-bold text-sm mb-2">対戦相手が見つかりました！</div>
                     <button onClick={() => onStart("pvp")}
                       className="w-full bg-black text-white font-bold py-3 text-sm">
-                      ゲーム開始
+                      対戦画面へ
                     </button>
                   </div>
                 )}
@@ -103,21 +110,21 @@ export function LobbyScreen({
           </div>
 
           <div className="grid grid-cols-2 gap-3 pt-1">
-            <button onClick={() => onNav("deck")}
-              className="bg-white hover:bg-gray-100 font-semibold py-3 border border-black">
+            <button onClick={() => onNav("deck")} disabled={busy}
+              className="bg-white hover:bg-gray-100 font-semibold py-3 border border-black disabled:opacity-40">
               デッキ編成
               <div className={`text-xs ${deckInvalid ? "text-red-600 font-bold" : "text-gray-400"}`}>
                 {deckTotal}/{DECK_SIZE}枚
               </div>
             </button>
-            <button onClick={() => onNav("dex")}
-              className="bg-white hover:bg-gray-100 font-semibold py-3 border border-black">
+            <button onClick={() => onNav("dex")} disabled={busy}
+              className="bg-white hover:bg-gray-100 font-semibold py-3 border border-black disabled:opacity-40">
               カード図鑑
             </button>
           </div>
 
-          <button onClick={() => onNav("skins")}
-            className="w-full bg-white hover:bg-gray-100 font-bold py-3 border border-black tracking-wide">
+          <button onClick={() => onNav("skins")} disabled={busy}
+            className="w-full bg-white hover:bg-gray-100 font-bold py-3 border border-black tracking-wide disabled:opacity-40">
             フレームスキン
             <div className="text-xs text-gray-400 font-normal">ガチャ・スキン設定</div>
           </button>

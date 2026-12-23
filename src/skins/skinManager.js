@@ -1,6 +1,22 @@
 // ============ スキン所持管理 ============
 // localStorageで所持スキンを管理。1個 = 1枚のカードに適用可能
 
+import { METAL_TYPES } from './metalTexture.js';
+import { GEM_TYPES } from './gemTexture.js';
+
+// スキン名（レアリティは表示しない）。旧データでも detail から復元できる
+export function getSkinName(skin) {
+  if (!skin) return "";
+  if (skin.name) return skin.name;
+  if (skin.type === "gem") {
+    const g = GEM_TYPES.find(t => t.id === skin.detail?.gemId);
+    return g ? `${g.name}フレーム` : "宝石フレーム";
+  }
+  const m = METAL_TYPES.find(t => t.id === skin.detail?.metalId);
+  const base = m ? `${m.name}フレーム` : "金属フレーム";
+  return skin.detail?.isPureNugget ? `純${base}` : base;
+}
+
 const STORAGE_KEY = "ownedSkins";
 const DECK_SKIN_KEY = "deckSkins"; // { `${デッキ名}-${カードid}-${何枚目}`: スキンのinstanceId }
 

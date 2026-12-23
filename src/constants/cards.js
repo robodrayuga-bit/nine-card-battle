@@ -22,7 +22,9 @@ Object.entries(imageUrls).forEach(([p, u]) => { URL_BY_FILE[p.split('/').pop()] 
 
 const FILE_FOR = {};
 Object.values(mapFiles).forEach(m =>
-  Object.entries(m).forEach(([file, who]) => { FILE_FOR[String(who)] = file; }));
+  Object.entries(m).forEach(([file, who]) => {
+    (Array.isArray(who) ? who : [who]).forEach(w => { FILE_FOR[String(w)] = file; });
+  }));
 
 function imageFor(id, name) {
   const file = FILE_FOR[String(id)] || FILE_FOR[name];
@@ -172,8 +174,8 @@ export const INITIAL_CARDS = [
 
   // ── 龍属性 ──
   card(34,  "幼龍",             5, 3,  1, "1.1", "unit",     "dragon",
-    { effect: { trigger: "passive", action: "cost_minus_attr", filter: { attr: "dragon" }, amount: 1 },
-      desc: "場にいる間龍属性の召喚コスト-1" }),
+    { effect: { trigger: "passive", action: "cost_minus_attr", filter: { attr: "dragon" }, amount: 1, maxStack: 3 },
+      desc: "場にいる間龍属性の召喚コスト-1（最大3体まで重なる）" }),
   card(12,  "龍",               8, 7,  4, "d2",  "unit",     "dragon"),
   card(32,  "骨龍",             95, 4, 3, "1.1", "unit",     "dragon",
     { effect: { trigger: "passive", action: "cost_minus_by_grave", filter: { attr: "dragon" } },

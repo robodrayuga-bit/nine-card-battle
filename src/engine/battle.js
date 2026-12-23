@@ -103,7 +103,7 @@ export function buildDeck(pool, counts) {
   const list = [];
   pool.forEach(c => {
     const n = counts[c.id] || 0;
-    for (let i = 0; i < n; i++) list.push({ ...c, _k: `k${Math.random()}` });
+    for (let i = 0; i < n; i++) list.push({ ...c, _k: `k${Math.random().toString(36).slice(2, 8)}-${list.length}` });
   });
   return shuffle(list);
 }
@@ -128,6 +128,11 @@ export function checkVictory(board, turn) {
 
 // ===== ターン開始 =====
 export function applyTurnStart(state, side, generatorType) {
+  // ターン上限を超えたら新しいターンを始めず判定で決着（25ターン終了時点で判定）
+  if (state.turn > MAX_TURNS && !state.gameOver) {
+    const vc = checkVictory(state.board, state.turn);
+    if (vc.over) return { ...state, gameOver: vc.winner, log: [...state.log, vc.reason] };
+  }
   const hand = side === "blue" ? [...state.playerHand] : [...state.aiHand];
   const deck = side === "blue" ? [...state.playerDeck] : [...state.aiDeck];
   let cost = side === "blue" ? state.playerCost : state.aiCost;
@@ -146,39 +151,55 @@ export function applyTurnStart(state, side, generatorType) {
   log.push(`ターン${state.turn}: 🔵+${gBlue} / 🔴+${gRed}`);
 
   // 回転を時計回り90度戻す（0度は超えない）・行動状態リセット
+  // スタン中はこのターンの行動を失う（リセットで即解除しない）
   board[side].forEach(col => col.forEach(u => {
     if (!u) return;
-    u.rotateDeg = Math.min(0, (u.rotateDeg || 0) + 90);
-    u.acted = false; u.stunned = false; u.moved = false; u.actCount = 0;
-  }));
-
-  // 施設の毎ターン効果
-  board[side].forEach((col, ci) => col.forEach((u, ii) => {
-    if (u?.effect?.trigger !== "turn_start") return;
-    const ctx = { board, side, col: ci, idx: ii, hand, log };
-    const targets = resolveTargets(u.effect.target || "self", ctx);
-    const ns = applyAction(u.effect, targets, ctx, {
-      ...state, board, log,
-      playerCost: side === "blue" ? cost : state.playerCost,
-      aiCost: side === "red" ? cost : state.aiCost,
-    });
-    cost = side === "blue" ? ns.playerCost : ns.aiCost;
+    u.abilityUsed = false;
+    u.moved = false; u.actCount = 0;
+    if (u.stunned) {
+      u.stunned = false; u.acted = true; u.rotateDeg = -90;
+    } else {
+      u.rotateDeg = Math.min(0, (u.rotateDeg || 0) + 90);
+      u.acted = false;
+    }
   }));
 
   const upd = side === "blue"
     ? { playerHand: hand, playerDeck: deck, playerCost: cost, aiCost: otherCost }
     : { aiHand: hand, aiDeck: deck, aiCost: cost, playerCost: otherCost };
-  const newState = { ...state, board, log, ...upd, phase: "summon" };
+  let newState = { ...state, board, log, ...upd, phase: "summon" };
+
+  // 施設の毎ターン効果。ドロー・コスト・墓地などの結果を次の効果へ引き継ぐ
+  // （効果前の手札/山札/コストで上書きして結果を消さない）
+  const facilities = board[side].flat().filter(u => u?.effect?.trigger === "turn_start");
+  for (const u of facilities) {
+    if (newState.gameOver) break;
+    let pos = null;
+    board[side].forEach((c, ci) => {
+      const ii = c.indexOf(u);
+      if (ii >= 0) pos = { col: ci, idx: ii };
+    });
+    if (!pos) continue; // 先の効果で破壊されていたら発動しない
+    const ctx = {
+      board, side, col: pos.col, idx: pos.idx, log,
+      hand: side === "blue" ? newState.playerHand : newState.aiHand,
+      grave: side === "blue" ? newState.playerGrave : newState.aiGrave,
+    };
+    const targets = resolveTargets(u.effect.target || "self", ctx);
+    newState = applyAction(u.effect, targets, ctx, newState);
+  }
+
   applyConditionals(newState, side);
   return newState;
 }
 
 // ===== 召喚 =====
 export function summonUnit(state, side, handIndex, col, insertIdx) {
+  if (state.gameOver || col < 0 || col > 2) return state;
   const hand = side === "blue" ? [...state.playerHand] : [...state.aiHand];
   const card = hand[handIndex];
-  if (!card) return state;
-  if (state.board[side][col].length >= 3) return state;
+  if (!card || card.type === TYPES.SPELL || card.type === TYPES.MAGIC) return state;
+  if (state.board[side][col].length >= 3) return state; // 列が満員なら4体目は出せない
 
   const cost = side === "blue" ? state.playerCost : state.aiCost;
   const grave = side === "blue" ? [...(state.playerGrave || [])] : [...(state.aiGrave || [])];
@@ -193,7 +214,7 @@ export function summonUnit(state, side, handIndex, col, insertIdx) {
   unit.summonedTurn = state.turn;
   if (!unit.tags?.includes("先制")) { unit.rotateDeg = -90; unit.acted = true; }
 
-  const at = Math.min(insertIdx, board[side][col].length);
+  const at = Math.min(insertIdx ?? board[side][col].length, board[side][col].length);
   board[side][col].splice(at, 0, unit);
   hand.splice(handIndex, 1);
   log.push(`${card.name}を召喚`);
@@ -204,25 +225,37 @@ export function summonUnit(state, side, handIndex, col, insertIdx) {
   let ns = { ...state, board, log, ...costUpd };
 
   if (card.effect?.trigger === "on_summon") {
-    const ctx = { board, side, col, idx: at, hand, grave, log };
+    // 効果前の手札/墓地ではなく、召喚・支払い後の状態を渡す（ドロー等を消さない）
+    const ctx = { board, side, col, idx: at, log,
+      hand: side === "blue" ? ns.playerHand : ns.aiHand,
+      grave: side === "blue" ? ns.playerGrave : ns.aiGrave };
     const targets = resolveTargets(card.effect.target, ctx);
     ns = applyAction(card.effect, targets, ctx, ns);
   }
 
   const vc = checkVictory(ns.board, state.turn);
-  if (vc.over && !ns.gameOver) ns.gameOver = vc.winner;
+  if (vc.over && !ns.gameOver) ns = { ...ns, gameOver: vc.winner };
   applyConditionals(ns, side);
   return ns;
 }
 
 // ===== 攻撃 =====
 export function attackUnit(state, side, atkCol, atkIdx, defCol, defIdx) {
+  if (state.gameOver) return state;
   const enem = side === "blue" ? "red" : "blue";
   const board = cloneBoard(state.board);
   const log = [...state.log];
-  const attacker = board[side][atkCol][atkIdx];
-  const defender = board[enem][defCol][defIdx];
-  if (!attacker || !defender || attacker.atk <= 0) return state;
+  const attacker = board[side][atkCol]?.[atkIdx];
+  const defender = board[enem][defCol]?.[defIdx];
+  if (!attacker || !defender || attacker.atk <= 0 || attacker.acted || attacker.stunned) return state;
+  const locate = u => {
+    for (const sd of ["blue", "red"])
+      for (let ci = 0; ci < 3; ci++) {
+        const ii = board[sd][ci].indexOf(u);
+        if (ii >= 0) return { side: sd, col: ci, idx: ii };
+      }
+    return null;
+  };
 
   const dmg = attacker.atk + calcForgeBonus(side, atkCol, atkIdx, board);
   defender.hp -= dmg;
@@ -239,32 +272,45 @@ export function attackUnit(state, side, atkCol, atkIdx, defCol, defIdx) {
 
   let ns = { ...state, board, log };
 
-  // 機械属リンク
+  // 機械属リンク（隣接する機械属性の link_machine 効果。結果は ns に引き継ぐ）
   if (attacker.attr === "machine") {
-    [[atkCol - 1, atkIdx], [atkCol + 1, atkIdx], [atkCol, atkIdx - 1], [atkCol, atkIdx + 1]].forEach(([c2, i2]) => {
-      const u = board[side][c2]?.[i2];
-      if (!u || u.attr !== "machine" || u.effect?.trigger !== "link_machine") return;
-      const ctx = { board, side, col: c2, idx: i2, log };
+    const linked = [[atkCol - 1, atkIdx], [atkCol + 1, atkIdx], [atkCol, atkIdx - 1], [atkCol, atkIdx + 1]]
+      .map(([c2, i2]) => board[side][c2]?.[i2])
+      .filter(u => u && u.attr === "machine" && u.effect?.trigger === "link_machine");
+    for (const u of linked) {
+      if (ns.gameOver) break;
+      const pos = locate(u);
+      if (!pos) continue; // 先の効果で破壊されていたら発動しない
+      const ctx = { board, side, col: pos.col, idx: pos.idx, log,
+        hand: side === "blue" ? ns.playerHand : ns.aiHand,
+        grave: side === "blue" ? ns.playerGrave : ns.aiGrave };
       ns = applyAction(u.effect, resolveTargets(u.effect.target, ctx), ctx, ns);
-    });
+    }
   }
 
-  // 攻撃時効果
-  if (attacker.effect?.trigger === "on_attack") {
-    const ctx = { board, side, col: atkCol, idx: atkIdx, log, damageDealt: dmg };
+  // 攻撃時効果（攻撃者が効果で破壊されていたら発動しない）
+  if (attacker.effect?.trigger === "on_attack" && !ns.gameOver && locate(attacker)) {
+    const pos = locate(attacker);
+    const ctx = { board, side, col: pos.col, idx: pos.idx, log, damageDealt: dmg,
+      hand: side === "blue" ? ns.playerHand : ns.aiHand,
+      grave: side === "blue" ? ns.playerGrave : ns.aiGrave };
     ns = applyAction(attacker.effect, resolveTargets(attacker.effect.target, ctx), ctx, ns);
   }
 
-  // 破壊
-  if (defender.hp <= 0) {
+  // 破壊（リンク/攻撃時効果で既に破壊・除去済みなら on_death を二重に発動しない）
+  if (defender.hp <= 0 && !defender._deathResolved && locate(defender)) {
+    defender._deathResolved = true;
     if (defender.effect?.trigger === "on_death") {
-      const ctx = { board, side: enem, col: defCol, idx: defIdx, log };
+      const pos = locate(defender);
+      const ctx = { board, side: enem, col: pos.col, idx: pos.idx, log,
+        hand: enem === "blue" ? ns.playerHand : ns.aiHand,
+        grave: enem === "blue" ? ns.playerGrave : ns.aiGrave };
       ns = applyAction(defender.effect, resolveTargets(defender.effect.target, ctx), ctx, ns);
     }
-    if (defender.isCore) ns.gameOver = side;
-    const di = board[enem][defCol].indexOf(defender);
-    if (di >= 0) {
-      board[enem][defCol].splice(di, 1);
+    if (defender.isCore && !ns.gameOver) ns = { ...ns, gameOver: side };
+    const pos = locate(defender);
+    if (pos) {
+      board[pos.side][pos.col].splice(pos.idx, 1);
       if (!defender.isCore) {
         const gk = enem === "blue" ? "playerGrave" : "aiGrave";
         ns = { ...ns, [gk]: [...(ns[gk] || []), unitToCard(defender)] };
@@ -273,16 +319,17 @@ export function attackUnit(state, side, atkCol, atkIdx, defCol, defIdx) {
   }
 
   const vc = checkVictory(board, state.turn);
-  if (vc.over && !ns.gameOver) ns.gameOver = vc.winner;
+  if (vc.over && !ns.gameOver) ns = { ...ns, gameOver: vc.winner };
   applyConditionals(ns, side);
   return ns;
 }
 
 // ===== スペル/魔法 =====
 export function activateCard(state, side, handIndex, targetInfo) {
+  if (state.gameOver) return state;
   const hand = side === "blue" ? [...state.playerHand] : [...state.aiHand];
   const card = hand[handIndex];
-  if (!card) return state;
+  if (!card || (card.type !== TYPES.SPELL && card.type !== TYPES.MAGIC)) return state;
 
   const grave = side === "blue" ? [...(state.playerGrave || [])] : [...(state.aiGrave || [])];
   const cost = side === "blue" ? state.playerCost : state.aiCost;
@@ -297,7 +344,8 @@ export function activateCard(state, side, handIndex, targetInfo) {
   let targets = [];
   if (e) {
     targets = (targetInfo && e.target?.startsWith("select_"))
-      ? [{ side: targetInfo.side, col: targetInfo.col, idx: targetInfo.idx }]
+      ? [{ side: targetInfo.side, col: targetInfo.col, idx: targetInfo.idx,
+           uid: board[targetInfo.side]?.[targetInfo.col]?.[targetInfo.idx]?.uid }]
       : resolveTargets(e.target || "self", ctx);
   }
 
@@ -307,14 +355,16 @@ export function activateCard(state, side, handIndex, targetInfo) {
   if (card.type === "spell") {
     const hk = side === "blue" ? "playerHand" : "aiHand";
     const gk = side === "blue" ? "playerGrave" : "aiGrave";
-    const h = [...ns[hk]];
-    const hi = h.findIndex(c => c._k === card._k);
+    const h = [...(ns[hk] || [])];
+    // ドロー等で増えた手札から使用したスペルだけを除く（_k が無いカードは位置で除く）
+    let hi = card._k ? h.findIndex(c => c._k === card._k) : handIndex;
+    if (hi < 0 || hi >= h.length) hi = h.indexOf(card);
     if (hi >= 0) h.splice(hi, 1);
     ns = { ...ns, [hk]: h, [gk]: [...(ns[gk] || []), card] };
   }
 
   const vc = checkVictory(ns.board, state.turn);
-  if (vc.over && !ns.gameOver) ns.gameOver = vc.winner;
+  if (vc.over && !ns.gameOver) ns = { ...ns, gameOver: vc.winner };
   applyConditionals(ns, side);
   return ns;
-           }
+}

@@ -11,6 +11,7 @@ export const ATTRS = {
 export const ATTR_LABELS = {
   none:"", machine:"機", dragon:"龍", wall:"壁",
   earth:"土", grass:"草", bug:"虫",
+  crystal:"晶", trump:"札", eu:"欧",
 };
 
 export const GENERATORS = { WATER: "water", FIRE: "fire", TINETU: "tinetu", WIND: "wind" };
