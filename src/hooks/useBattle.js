@@ -1,8 +1,8 @@
 import { useState, useEffect } from 'react';
 import { CORE_CARD, INITIAL_CARDS } from '../constants/cards.js';
-import { getGeneratorCost } from '../constants/index.js';
+import { MAX_TURNS } from '../constants/index.js';
 import { makeUnitFromCard, shuffle } from '../engine/effects.js';
-import { cloneBoard, buildDeck, checkVictory, applyTurnStart, summonUnit, attackUnit, activateCard, getAttackTargets, getMovable, rowToCoord } from '../engine/battle.js';
+import { cloneBoard, buildDeck, checkVictory, applyTurnStart, summonUnit, attackUnit, activateCard, activateUnitEffect, getAttackTargets, getMovable, rowToCoord } from '../engine/battle.js';
 import { runAITurn } from '../engine/ai.js';
 
 function initBattle(mode, cardPool, deckCounts, playerGenerator) {
@@ -25,6 +25,7 @@ function initBattle(mode, cardPool, deckCounts, playerGenerator) {
     playerGrave: [], aiGrave: [],
     turn: 1, active: "blue", firstPlayer: "blue",
     playerGenerator, aiGenerator: "water",
+    playerNextDiscount: null, aiNextDiscount: null,
     mode, selectedUnit: null, selectedSpell: null,
     log: ["バトル開始！"], gameOver: null,
   };
@@ -46,6 +47,10 @@ export function useBattle(cardPool, deckCounts, playerGenerator) {
           const result = runAITurn(prev);
           let ns = { ...prev, ...result };
           if (!result.gameOver) {
+            // AI側の一時ATKアップはAIターン終了で切れる
+            ns.board.red.forEach(col => col.forEach(u => {
+              if (u?.atkTempUp) { u.atk -= u.atkTempUp; u.atkTempUp = 0; }
+            }));
             ns.board.blue.forEach(col => col.forEach(u => u && (u.acted = false)));
             ns = { ...ns, active: "blue", turn: prev.turn + 1, selectedUnit: null, selectedSpell: null };
             ns = applyTurnStart(ns, "blue", prev.playerGenerator);
@@ -72,21 +77,31 @@ export function useBattle(cardPool, deckCounts, playerGenerator) {
     setBattle(null); setScreen("lobby"); setConfirmLeave(false);
   }
 
-  function endTurn() {
+  function endTurn(expectedActive) {
     setBattle(prev => {
       if (!prev || prev.gameOver) return prev;
+      // 連打で相手のターンまで飛ばさない（クリック時点の手番と一致する場合のみ）
+      if (expectedActive && prev.active !== expectedActive) return prev;
       const board = cloneBoard(prev.board);
       const next = prev.active === "blue" ? "red" : "blue";
-      board[next].forEach(col => col.forEach(u => u && (u.acted = false)));
-      // temp ATK up をリセット
-      board[next].forEach(col => col.forEach(u => {
+      // 一時ATKアップは使った側のターン終了で切れる
+      board[prev.active].forEach(col => col.forEach(u => {
         if (u?.atkTempUp) { u.atk -= u.atkTempUp; u.atkTempUp = 0; }
       }));
+      // 25ターン目が終わったら判定（26ターン目を作らない）
+      if (prev.turn >= MAX_TURNS) {
+        const vc = checkVictory(board, MAX_TURNS + 1);
+        return { ...prev, board, gameOver: vc.winner, selectedUnit: null, selectedSpell: null,
+                 log: [...prev.log, vc.reason] };
+      }
+      board[next].forEach(col => col.forEach(u => u && (u.acted = false)));
       const vc = checkVictory(board, prev.turn);
       if (vc.over) return { ...prev, board, gameOver: vc.winner, log: [...prev.log, vc.reason] };
       let ns = { ...prev, board, active: next, turn: prev.turn + 1, selectedUnit: null, selectedSpell: null };
       ns = applyTurnStart(ns, next, next === "blue" ? prev.playerGenerator : prev.aiGenerator);
-      ns.log = [...ns.log, `${next === "blue" ? "あなた" : "相手"}のターン (Turn ${ns.turn})`];
+      if (!ns.gameOver) {
+        ns.log = [...ns.log, `${next === "blue" ? "あなた" : "相手"}のターン (Turn ${ns.turn})`];
+      }
       return ns;
     });
   }
@@ -102,7 +117,7 @@ export function useBattle(cardPool, deckCounts, playerGenerator) {
 
       // スペル対象指定中
       if (selectedSpell) {
-        const { handIndex, card } = selectedSpell;
+        const { handIndex, card, unitCol, unitIdx } = selectedSpell;
         const unit = prev.board[side][col][idx];
         if (!unit) return { ...prev, selectedSpell: null };
         const tType = card.targetType;
@@ -110,8 +125,10 @@ export function useBattle(cardPool, deckCounts, playerGenerator) {
         if (tType === "enemy_noncore" && (side !== enem || unit.isCore)) return prev;
         if (tType === "ally" && side !== active) return prev;
         if (tType === "ally_wall" && (side !== active || unit.attr !== "wall")) return prev;
-        const ns = activateCard(prev, active, handIndex, { side, col, idx });
-        return { ...ns, selectedSpell: null };
+        const ns = unitCol != null
+          ? activateUnitEffect(prev, active, unitCol, unitIdx, { side, col, idx })
+          : activateCard(prev, active, handIndex, { side, col, idx });
+        return { ...ns, selectedSpell: null, selectedUnit: null };
       }
 
       if (selectedUnit) {
@@ -139,30 +156,14 @@ export function useBattle(cardPool, deckCounts, playerGenerator) {
             board[active][col].splice(idx, 0, unit);
             return { ...prev, board, selectedUnit: null, log: [...prev.log, `${unit.name}が移動した`] };
           }
-          // 成長効果
+          // 自分自身をタップ: 起動効果（成長 / サンドゴーレム / 土龍）
           const u = prev.board[side][col][idx];
-          if (u?.effect?.action === "growth" && !u.acted && u.summonedTurn !== prev.turn) {
-            const ns = activateCard(prev, active, -1, null);
-            // growth は activateCard ではなく直接処理
-            const board2 = cloneBoard(prev.board);
-            const hand2 = active === "blue" ? [...prev.playerHand] : [...prev.aiHand];
-            const grave2 = active === "blue" ? [...(prev.playerGrave||[])] : [...(prev.aiGrave||[])];
-            const log2 = [...prev.log];
-            const e = u.effect;
-            const attrs = Array.isArray(e.filter?.attr) ? e.filter.attr : [e.filter?.attr];
-            const candidates = hand2.filter(c => attrs.includes(c.attr) && c.cost <= (e.maxCost || 99)).sort((a,b) => b.cost - a.cost);
-            if (candidates.length > 0) {
-              const card = candidates[0];
-              const hi = hand2.findIndex(c => c._k === card._k);
-              const self = board2[active][col].splice(idx, 1)[0];
-              if (self) grave2.push(self);
-              board2[active][col].splice(Math.min(idx, board2[active][col].length), 0, makeUnitFromCard(card));
-              hand2.splice(hi, 1);
-              log2.push(`${self?.name}が成長→${card.name}召喚`);
-              const costUpd = active === "blue" ? { playerHand: hand2, playerGrave: grave2 } : { aiHand: hand2, aiGrave: grave2 };
-              return { ...prev, board: board2, log: log2, selectedUnit: null, ...costUpd };
+          if (col === su.col && idx === su.idx && u?.effect?.trigger === "activate" && !u.acted) {
+            if ((u.effect.target || "").startsWith("select_")) {
+              return { ...prev, selectedSpell: { handIndex: -1, card: u, unitCol: col, unitIdx: idx } };
             }
-            return { ...prev, log: [...prev.log, "成長: 条件カードなし"], selectedUnit: null };
+            const ns = activateUnitEffect(prev, active, col, idx, null);
+            return { ...ns, selectedUnit: null };
           }
           // 別ユニット選択
           if (u && !u.acted && !turn1block) return { ...prev, selectedUnit: { col, idx } };
@@ -183,6 +184,7 @@ export function useBattle(cardPool, deckCounts, playerGenerator) {
   function handleSummon(handIndex, row, col) {
     setBattle(prev => {
       if (!prev || prev.gameOver) return prev;
+      if (prev.mode === "pve" && prev.active === "red") return prev;
       const { active } = prev;
       const { side, idx } = rowToCoord(row);
       if (side !== active) return prev;

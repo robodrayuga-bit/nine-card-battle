@@ -6,7 +6,7 @@ export function Board({
   mode, turn, firstPlayer,
   draggingCard, onCellClick, onDragOver, onDrop, onDragLeave,
   dropPreview, playerGrave, aiGrave, playerDeck, aiDeck,
-  flipped = false,
+  flipped = false, canAct = true,
 }) {
   const enem = active === "blue" ? "red" : "blue";
   const turn1block = turn === 1 && active === firstPlayer;
@@ -28,7 +28,7 @@ export function Board({
     }
   }
 
-  if (!turn1block && !gameOver && !(mode === "pve" && active === "red")) {
+  if (canAct && !turn1block && !gameOver && !(mode === "pve" && active === "red")) {
     for (let c = 0; c < 3; c++) {
       for (let i = 0; i < board[active][c].length; i++) {
         const u = board[active][c][i];
@@ -74,7 +74,7 @@ export function Board({
           ))}
         </svg>
         {/* セル */}
-        <div className="relative grid" style={{gridTemplateColumns:"repeat(3,59px)",gridTemplateRows:"repeat(6,86px)",width:"179px",height:"518px"}}>
+        <div id="battle-grid" className="relative grid" style={{gridTemplateColumns:"repeat(3,59px)",gridTemplateRows:"repeat(6,86px)",width:"179px",height:"518px"}}>
           {rowOrder.flatMap((row) =>
             Array.from({length:3}).map((__, col) => {
               const {side, idx} = rowToCoord(row);
@@ -96,7 +96,7 @@ export function Board({
               else if (isDrop)   bgColor = "rgba(100,0,200,0.08)";
               else if (isGrowth) bgColor = "rgba(0,160,0,0.08)";
 
-              const canTap = !gameOver && !(mode==="pve"&&active==="red") && side===active && unit && !unit.acted && !turn1block;
+              const canTap = canAct && !gameOver && !(mode==="pve"&&active==="red") && side===active && unit && !unit.acted && !turn1block;
 
               return (
                 <div

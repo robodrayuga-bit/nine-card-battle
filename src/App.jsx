@@ -30,6 +30,7 @@ function buildInitialBattleState(cardPool, deckCounts, playerGenerator) {
     playerGrave: [], aiGrave: [],
     turn: 1, active: "blue", firstPlayer: "blue",
     playerGenerator, aiGenerator: "water",
+    playerNextDiscount: null, aiNextDiscount: null, guestSetup: false,
     mode: "pvp", selectedUnit: null, selectedSpell: null,
     log: ["バトル開始！"], gameOver: null,
   };
@@ -38,8 +39,10 @@ function buildInitialBattleState(cardPool, deckCounts, playerGenerator) {
 export default function App() {
   const [cardPool, setCardPool] = useState(INITIAL_CARDS);
   const [deckCounts, setDeckCounts] = useState(() => {
+    // 初期デッキは上限どおり30枚（基本カード各1枚）
     const o = {};
-    INITIAL_CARDS.forEach(c => (o[c.id] = 2));
+    INITIAL_CARDS.forEach(c => (o[c.id] = 0));
+    [...INITIAL_CARDS.slice(0, 28).map(c => c.id), 34, 36].forEach(id => (o[id] = 1));
     return o;
   });
   const [playerGenerator, setPlayerGenerator] = useState("water");
@@ -55,12 +58,17 @@ export default function App() {
     setConfirmLeave, setBattle,
   } = useBattle(cardPool, deckCounts, playerGenerator);
 
-function handlePVPStateUpdate(newState, status) {
-  if (newState) {
-    setBattle(newState);
-    if (screen !== "battle") setScreen("battle");
+  const lastSyncedRef = useRef(null);
+  const stripSelection = st => st && ({ ...st, selectedUnit: null, selectedSpell: null });
+  const stateHash = st => { try { return JSON.stringify(stripSelection(st)); } catch { return null; } };
+
+  function handlePVPStateUpdate(newState) {
+    if (newState) {
+      lastSyncedRef.current = stateHash(newState); // 受信した状態は送信し返さない
+      setBattle(newState);
+      setScreen(s => (s === "battle" ? s : "battle"));
+    }
   }
-}
 
   const {
     roomId, inputRoomId, setInputRoomId,
@@ -70,43 +78,57 @@ function handlePVPStateUpdate(newState, status) {
 
   // ホスト側: pvpStatusがplayingになったらバトル画面へ
   useEffect(() => {
-    if (pvpStatus === "playing" && screen !== "battle") {
-      setScreen("battle");
-    }
+    if (pvpStatus === "playing") setScreen("battle");
   }, [pvpStatus]);
 
-  // PVP: ターン終了時に状態を送信
-  const prevActive = useRef(null);
+  // PVP同期: 自分の手番中の変更と決着（gameOver）を相手へ送る。
+  // ターン終了だけでなく、コア破壊や判定勝ちもその場で伝わる。
   useEffect(() => {
-    if (!battle || battle.mode !== "pvp") return;
-    if (prevActive.current !== battle.active) {
-      prevActive.current = battle.active;
-      const myColor = pvpRole === "host" ? "blue" : "red";
-      if (battle.active !== myColor) {
-        pushState(battle);
-      }
-    }
-  }, [battle?.active, battle?.turn]);
+    if (!battle || battle.mode !== "pvp" || !pvpRole) return;
+    const myColor = pvpRole === "host" ? "blue" : "red";
+    const hash = stateHash(battle);
+    if (!hash || hash === lastSyncedRef.current) return;
+    if (battle.active !== myColor && !battle.gameOver) return;
+    lastSyncedRef.current = hash;
+    pushState(stripSelection(battle)).then(ok => {
+      if (!ok && lastSyncedRef.current === hash) lastSyncedRef.current = null;
+    });
+  }, [battle, pvpRole]);
 
   async function handleCreateRoom() {
+    if (deckTotal === 0) return;
     const initialState = buildInitialBattleState(cardPool, deckCounts, playerGenerator);
     const id = await createRoom(initialState);
-    if (id) setBattle(initialState);
+    if (id) {
+      lastSyncedRef.current = stateHash(initialState);
+      setBattle(initialState);
+    }
   }
 
-async function handleJoinRoom(id) {
-  const state = await joinRoom(id);
-  if (state) {
-    // ゲストはred側でプレイ
-    setBattle({ ...state, firstPlayer: "blue" });
-    setScreen("battle");
+  async function handleJoinRoom(id) {
+    if (deckTotal === 0) return;
+    // ゲスト自身のデッキと発電機を red 側に反映してから入室する
+    const buildGuestState = state => {
+      const rDeck = buildDeck(cardPool, deckCounts);
+      const rHand = rDeck.splice(0, 4);
+      return {
+        ...state,
+        aiDeck: rDeck, aiHand: rHand, aiCost: 0, aiGrave: [],
+        aiGenerator: playerGenerator, aiNextDiscount: null,
+        guestSetup: true, firstPlayer: "blue",
+      };
+    };
+    const state = await joinRoom(id, buildGuestState);
+    if (state) {
+      lastSyncedRef.current = stateHash(state);
+      setBattle({ ...state, firstPlayer: "blue" });
+      setScreen("battle");
+    }
   }
-}
 
   function handleRequestBack() {
-    if (battle?.mode === "pvp") leaveRoom();
-    requestBack();
-    setScreen("lobby");
+    if (battle && !battle.gameOver) { requestBack(); return; } // 確認モーダルを出す
+    handleLeaveToLobby();
   }
 
   function handleLeaveToLobby() {
@@ -116,7 +138,10 @@ async function handleJoinRoom(id) {
   }
 
   function incCount(id) {
-    setDeckCounts(p => deckTotal < 30 ? { ...p, [id]: (p[id] || 0) + 1 } : p);
+    setDeckCounts(p => {
+      const total = Object.values(p).reduce((a, b) => a + b, 0);
+      return total < 30 ? { ...p, [id]: (p[id] || 0) + 1 } : p;
+    });
   }
   function decCount(id) {
     setDeckCounts(p => ({ ...p, [id]: Math.max(0, (p[id] || 0) - 1) }));
@@ -124,6 +149,10 @@ async function handleJoinRoom(id) {
   function addCard(data) {
     const id = Math.max(0, ...cardPool.map(c => typeof c.id === "number" ? c.id : 0)) + 1;
     setCardPool(p => [...p, { id, ...data }]);
+    setDeckCounts(p => {
+      const total = Object.values(p).reduce((a, b) => a + b, 0);
+      return { ...p, [id]: total < 30 ? 1 : 0 };
+    });
   }
   function editCard(id, data) {
     setCardPool(p => p.map(c => c.id === id ? { ...c, ...data } : c));
@@ -146,9 +175,7 @@ async function handleJoinRoom(id) {
         battle={battle} confirmLeave={confirmLeave}
         onRequestBack={handleRequestBack}
         onLeaveToLobby={handleLeaveToLobby}
-        onEndTurn={battle.mode === "pvp"
-          ? () => { if (isPVPMyTurn) endTurn(); }
-          : endTurn}
+        onEndTurn={() => { if (isPVPMyTurn) endTurn(battle.active); }}
         onCellClick={battle.mode === "pvp"
           ? (row, col, extra) => { if (isPVPMyTurn) handleCellClick(row, col, extra); }
           : handleCellClick}
@@ -158,6 +185,8 @@ async function handleJoinRoom(id) {
         onSetConfirmLeave={setConfirmLeave}
         cardImages={cardImages}
         pvpRole={pvpRole}
+        pvpStatus={pvpStatus}
+        pvpError={error}
       />
     );
   }
@@ -186,7 +215,12 @@ async function handleJoinRoom(id) {
       playerGenerator={playerGenerator}
       setPlayerGenerator={setPlayerGenerator}
       deckTotal={deckTotal}
-      onStart={mode => { startBattle(mode); setScreen("battle"); }}
+      onStart={mode => {
+        if (deckTotal === 0 || pvpStatus === "waiting" || pvpStatus === "playing") return;
+        startBattle(mode); setScreen("battle");
+      }}
+      onCancelRoom={async () => { await leaveRoom(); setBattle(null); }}
+      onResumePVP={() => setScreen("battle")}
       onNav={setScreen}
       onCreateRoom={handleCreateRoom}
       onJoinRoom={handleJoinRoom}

@@ -1,11 +1,13 @@
 import { useRef } from 'react';
 import { CardFace } from './CardParts.jsx';
 import { TYPES } from '../constants/index.js';
+import { effectiveSummonCost } from '../engine/effects.js';
 
 export function HandFan({
   hand, handCost, handDisabled, isGameOver,
   cardImages, onSummon, onSpellActivate,
   draggingCard, onDragStart, onDragEnd,
+  flipped = false, battleState = null, activeSide = "blue",
 }) {
   const swipeRef = useRef({ startX:0, startY:0, idx:null, dragging:false, card:null });
   const boardRef = useRef(null);
@@ -32,13 +34,14 @@ export function HandFan({
     if (s.dragging) {
       const t = e.changedTouches[0];
       // Board の位置を取得して col/row を計算
-      const boardEl = document.getElementById('battle-board');
+      const boardEl = document.getElementById('battle-grid') || document.getElementById('battle-board');
       if (boardEl) {
         const rect = boardEl.getBoundingClientRect();
         if (t.clientX >= rect.left && t.clientX <= rect.right &&
             t.clientY >= rect.top  && t.clientY <= rect.bottom) {
           const col = Math.min(2, Math.max(0, Math.floor((t.clientX - rect.left) / (rect.width / 3))));
-          const row = Math.min(5, Math.max(0, Math.floor((t.clientY - rect.top)  / (rect.height / 6))));
+          const visualRow = Math.min(5, Math.max(0, Math.floor((t.clientY - rect.top) / (rect.height / 6))));
+          const row = flipped ? 5 - visualRow : visualRow;
           onSummon(s.idx, row, col);
         }
       }
@@ -54,7 +57,10 @@ export function HandFan({
       style={{height:"100px", touchAction:"none"}}
     >
       {hand.map((card, i) => {
-        const affordable = handCost >= card.cost && !handDisabled && !isGameOver;
+        const isSpellMagicCard = card.type === TYPES.SPELL || card.type === TYPES.MAGIC;
+        const effCost = !isSpellMagicCard && battleState
+          ? effectiveSummonCost(card, activeSide, battleState) : card.cost;
+        const affordable = handCost >= effCost && !handDisabled && !isGameOver;
         const isSpellMagic = card.type === TYPES.SPELL || card.type === TYPES.MAGIC;
         const mid = (n - 1) / 2;
         const offset = i - mid;

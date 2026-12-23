@@ -5,8 +5,16 @@ import { GENERATOR_INFO } from '../constants/index.js';
 export function LobbyScreen({
   playerGenerator, setPlayerGenerator, deckTotal, onStart, onNav,
   onCreateRoom, onJoinRoom, pvpStatus, pvpRole, roomId, error,
-  inputRoomId, setInputRoomId,
+  inputRoomId, setInputRoomId, onCancelRoom, onResumePVP,
 }) {
+  const [busy, setBusy] = useState(false);
+  const waiting = pvpStatus === "waiting" || pvpStatus === "playing";
+  const noDeck = deckTotal === 0;
+  async function guard(fn) {
+    if (busy) return;
+    setBusy(true);
+    try { await fn(); } finally { setBusy(false); }
+  }
   const [helpOpen, setHelpOpen] = useState(false);
   const [pvpOpen, setPvpOpen] = useState(false);
 
@@ -18,8 +26,9 @@ export function LobbyScreen({
         <div className="h-px bg-black mb-4"/>
 
         <div className="space-y-3">
-          <button onClick={() => onStart("pve")} className="w-full bg-white hover:bg-gray-100 font-bold py-3 border border-black tracking-wide">PVE対戦</button>
-          <button onClick={() => onStart("solo")} className="w-full bg-white hover:bg-gray-100 font-bold py-3 border border-black tracking-wide">1人回し</button>
+          <button onClick={() => onStart("pve")} disabled={waiting || noDeck} className="w-full bg-white hover:bg-gray-100 font-bold py-3 border border-black tracking-wide disabled:opacity-40">PVE対戦</button>
+          <button onClick={() => onStart("solo")} disabled={waiting || noDeck} className="w-full bg-white hover:bg-gray-100 font-bold py-3 border border-black tracking-wide disabled:opacity-40">1人回し</button>
+          {noDeck && <div className="text-red-600 text-xs text-center">デッキが0枚です。デッキ編成でカードを入れてください</div>}
 
           {/* PVP */}
           <div className="border border-black">
@@ -37,8 +46,9 @@ export function LobbyScreen({
                   <>
                     {/* 部屋を作る */}
                     <button
-                      onClick={onCreateRoom}
-                      className="w-full bg-white hover:bg-gray-100 font-bold py-2 border border-black text-sm"
+                      onClick={() => guard(onCreateRoom)}
+                      disabled={busy || noDeck}
+                      className="w-full bg-white hover:bg-gray-100 font-bold py-2 border border-black text-sm disabled:opacity-40"
                     >
                       部屋を作る（ホスト）
                     </button>
@@ -52,8 +62,9 @@ export function LobbyScreen({
                         maxLength={6}
                       />
                       <button
-                        onClick={() => onJoinRoom(inputRoomId)}
-                        className="bg-white hover:bg-gray-100 font-bold px-3 border border-black text-sm"
+                        onClick={() => guard(() => onJoinRoom(inputRoomId))}
+                        disabled={busy || noDeck}
+                        className="bg-white hover:bg-gray-100 font-bold px-3 border border-black text-sm disabled:opacity-40"
                       >
                         入室
                       </button>
@@ -67,6 +78,10 @@ export function LobbyScreen({
                     <div className="text-xs text-gray-500 mb-1">ルームID</div>
                     <div className="text-3xl font-mono font-bold tracking-widest border border-black py-2">{roomId}</div>
                     <div className="text-xs text-gray-500 mt-2">相手の入室を待っています…</div>
+                    <button onClick={() => guard(onCancelRoom)} disabled={busy}
+                      className="mt-3 w-full bg-white hover:bg-gray-100 font-bold py-2 border border-black text-sm disabled:opacity-40">
+                      待機をキャンセル
+                    </button>
                   </div>
                 )}
 
@@ -74,10 +89,10 @@ export function LobbyScreen({
                   <div className="text-center py-2">
                     <div className="text-green-600 font-bold text-sm mb-1">対戦相手が見つかりました！</div>
                     <button
-                      onClick={() => onStart("pvp")}
+                      onClick={onResumePVP}
                       className="w-full bg-black text-white font-bold py-3 text-sm"
                     >
-                      ゲーム開始
+                      対戦画面へ
                     </button>
                   </div>
                 )}
@@ -86,11 +101,11 @@ export function LobbyScreen({
           </div>
 
           <div className="grid grid-cols-2 gap-3 pt-1">
-            <button onClick={() => onNav("deck")} className="bg-white hover:bg-gray-100 font-semibold py-3 border border-black">
+            <button onClick={() => onNav("deck")} disabled={waiting} className="bg-white hover:bg-gray-100 font-semibold py-3 border border-black disabled:opacity-40">
               デッキ編成
               <div className="text-xs text-gray-400">{deckTotal}/30枚</div>
             </button>
-            <button onClick={() => onNav("dex")} className="bg-white hover:bg-gray-100 font-semibold py-3 border border-black">
+            <button onClick={() => onNav("dex")} disabled={waiting} className="bg-white hover:bg-gray-100 font-semibold py-3 border border-black disabled:opacity-40">
               カード図鑑
             </button>
           </div>

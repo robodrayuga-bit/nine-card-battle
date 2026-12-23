@@ -3,13 +3,14 @@ import { Zap } from 'lucide-react';
 import { Board } from '../components/Board.jsx';
 import { HandFan } from '../components/HandFan.jsx';
 import { rowToCoord } from '../engine/battle.js';
+import { effectiveSummonCost } from '../engine/effects.js';
 import { GENERATOR_INFO } from '../constants/index.js';
 
 export function BattleScreen({
   battle, confirmLeave,
   onRequestBack, onLeaveToLobby, onEndTurn,
   onCellClick, onSummon, onSetConfirmLeave,
-  cardImages, pvpRole,
+  cardImages, pvpRole, pvpStatus, pvpError,
 }) {
   const { board, active, mode, gameOver, turn, firstPlayer, selectedUnit, selectedSpell } = battle;
   const enem = active === "blue" ? "red" : "blue";
@@ -22,7 +23,9 @@ export function BattleScreen({
                        (mode === "pvp" && pvpRole === "host" && active === "red");
   const turn1block = turn === 1 && active === firstPlayer;
   const isGameOver = gameOver !== null && gameOver !== undefined;
-  const gen = active === "blue" ? battle.playerGenerator : battle.aiGenerator;
+  const myColorEarly = pvpRole === "host" ? "blue" : pvpRole === "guest" ? "red" : "blue";
+  const genSide = mode === "pvp" ? myColorEarly : mode === "solo" ? active : "blue";
+  const gen = genSide === "blue" ? battle.playerGenerator : battle.aiGenerator;
   const genInfo = GENERATOR_INFO[gen] || GENERATOR_INFO.water;
 
   const [draggingCard, setDraggingCard] = useState(null);
@@ -45,7 +48,7 @@ export function BattleScreen({
     const { side, idx } = rowToCoord(row);
     if (side !== active) { setDropPreview(null); return; }
     const cost = active === "blue" ? battle.playerCost : battle.aiCost;
-    if (cost < dragRef.current.card.cost) { setDropPreview(null); return; }
+    if (cost < effectiveSummonCost(dragRef.current.card, active, battle)) { setDropPreview(null); return; }
     if (battle.board[active][col].length >= 3) { setDropPreview(null); return; }
     setDropPreview({ col, insertIdx: idx });
   }
@@ -64,13 +67,10 @@ export function BattleScreen({
   }
 
   function handleSpellActivate(handIndex) {
-    const card = handArr[handIndex];
+    // 自分の手札（ゲストは aiHand）基準。対象選択は useBattle 側で開始する。
+    const card = myHand[handIndex];
     if (!card) return;
-    if (!card.targetType || card.targetType === "none") {
-      onSummon(handIndex, -1, -1);
-    } else {
-      onCellClick(-1, -1, { spell: true, handIndex, card });
-    }
+    onSummon(handIndex, -1, -1);
   }
 
   let resultText = null;
@@ -95,6 +95,7 @@ export function BattleScreen({
 
   let guideText = "";
   if (isGameOver) guideText = "";
+  else if (pvpStatus === "opponent_left") guideText = "相手が離脱しました";
   else if (handDisabled) guideText = "相手のターン…";
   else if (selectedSpell) guideText = selectedSpell.card.name + ": 対象を盤面からタップ";
   else if (draggingCard) guideText = dropPreview ? "割り込み召喚" : "マスへドロップ";
@@ -140,12 +141,16 @@ export function BattleScreen({
             <Zap size={11}/>
             {mode === "pvp"
               ? (myColor === "blue" ? battle.aiCost : battle.playerCost)
+              : mode === "solo"
+              ? (active === "blue" ? battle.aiCost : battle.playerCost)
               : battle.aiCost
             }
           </span>
           <span className="text-gray-500">
             手{mode === "pvp"
               ? (myColor === "blue" ? battle.aiHand.length : battle.playerHand.length)
+              : mode === "solo"
+              ? (active === "blue" ? battle.aiHand.length : battle.playerHand.length)
               : battle.aiHand.length
             }
           </span>
@@ -154,10 +159,13 @@ export function BattleScreen({
         {/* 盤面 */}
         <div id="battle-board">
           <Board
-            board={board} active={active} selectedUnit={selectedUnit}
-            selectedSpell={selectedSpell} gameOver={isGameOver ? gameOver : null}
+            board={board} active={active}
+            selectedUnit={handDisabled ? null : selectedUnit}
+            selectedSpell={handDisabled ? null : selectedSpell}
+            canAct={!handDisabled && !isGameOver}
+            gameOver={isGameOver ? gameOver : null}
             mode={mode} turn={turn} firstPlayer={firstPlayer}
-            draggingCard={draggingCard} dropPreview={dropPreview}
+            draggingCard={handDisabled ? null : draggingCard} dropPreview={dropPreview}
             playerGrave={battle.playerGrave} aiGrave={battle.aiGrave}
             playerDeck={battle.playerDeck.length} aiDeck={battle.aiDeck.length}
             onCellClick={onCellClick}
@@ -182,7 +190,7 @@ export function BattleScreen({
               <div className="flex-1 text-xs text-gray-600 text-center">{guideText}</div>
               <button
                 onClick={onEndTurn}
-                disabled={handDisabled}
+                disabled={handDisabled || pvpStatus === "opponent_left"}
                 className="bg-white border border-black font-bold px-3 py-1 text-xs disabled:opacity-40 flex-shrink-0"
               >
                 ターン終了
@@ -213,9 +221,14 @@ export function BattleScreen({
           draggingCard={draggingCard}
           onDragStart={handleDragStart}
           onDragEnd={handleDragEnd}
+          flipped={pvpRole === "guest"}
+          board={board}
+          activeSide={mode === "pvp" ? myColor : active}
+          battleState={battle}
         />
 
         {/* ログ */}
+        {pvpError && <div className="text-red-600 text-xs px-1">{pvpError}</div>}
         <div className="mt-1 bg-gray-50 border border-black p-1.5 text-xs text-gray-700 overflow-y-auto flex-shrink-0" style={{maxHeight:"2.6rem"}}>
           {[...battle.log].reverse().slice(0, 4).map((l, i) => (
             <div key={i} className={i === 0 ? "text-black font-bold" : "text-gray-500"}>・{l}</div>

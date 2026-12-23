@@ -1,5 +1,5 @@
 import { TYPES, MAX_TURNS, getGeneratorCost } from '../constants/index.js';
-import { makeUnitFromCard, shuffle, resolveTargets, applyAction, calcForgeBonus, calcPassiveCostReduction } from './effects.js';
+import { makeUnitFromCard, shuffle, resolveTargets, applyAction, calcForgeBonus, calcFieldAtkBonus, effectiveSummonCost, findUnit, otherSide } from './effects.js';
 
 // ============ 盤面クローン ============
 export function cloneBoard(board) {
@@ -126,169 +126,229 @@ export function checkVictory(board, turn) {
 
 // ============ ターン開始処理 ============
 export function applyTurnStart(state, side, generatorType) {
+  const board = cloneBoard(state.board);
+  const log = [...state.log];
   let hand = side === "blue" ? [...state.playerHand] : [...state.aiHand];
   let deck = side === "blue" ? [...state.playerDeck] : [...state.aiDeck];
   let cost = side === "blue" ? state.playerCost : state.aiCost;
-  const log = [...state.log];
-  const board = cloneBoard(state.board);
 
-  // ドロー
   if (deck.length > 0 && hand.length < 10) hand.push(deck.shift());
-
-  // 発電機コスト
   const gained = getGeneratorCost(generatorType || "water", state.turn);
   cost += gained;
   log.push(`${side === "blue" ? "あなた" : "相手"}コスト+${gained}`);
 
-  // 施設の毎ターン効果
-  board[side].forEach((col, ci) => col.forEach((u, ii) => {
-    if (!u?.effect) return;
-    const e = u.effect;
-    if (e.trigger === "turn_start") {
-      const ctx = { board, side, col: ci, idx: ii, hand, log };
-      const targets = resolveTargets(e.target || "self", ctx);
-      const ns = applyAction(e, targets, ctx, { ...state, board, playerCost: cost, aiCost: cost, log });
-      cost = side === "blue" ? ns.playerCost : ns.aiCost;
-    }
-  }));
+  // 相手側のコスト・手札・墓地を壊さず、効果の結果をそのまま引き継ぐ
+  let ns = {
+    ...state, board, log,
+    ...(side === "blue"
+      ? { playerHand: hand, playerDeck: deck, playerCost: cost }
+      : { aiHand: hand, aiDeck: deck, aiCost: cost }),
+  };
 
-  const upd = side === "blue"
-    ? { playerHand: hand, playerDeck: deck, playerCost: cost }
-    : { aiHand: hand, aiDeck: deck, aiCost: cost };
-  return { ...state, board, log, ...upd };
+  const facilityUids = board[side].flat()
+    .filter(u => u?.effect?.trigger === "turn_start").map(u => u.uid);
+  for (const uid of facilityUids) {
+    if (ns.gameOver) break;
+    const found = findUnit(ns.board, uid);
+    if (!found) continue;
+    const u = found.unit;
+    const ctx = {
+      board: ns.board, side, col: found.col, idx: found.idx, selfUid: uid,
+      hand: side === "blue" ? ns.playerHand : ns.aiHand,
+      grave: side === "blue" ? ns.playerGrave : ns.aiGrave, log,
+    };
+    ns = applyAction(u.effect, resolveTargets(u.effect.target || "self", ctx), ctx, ns);
+  }
+  return { ...ns, log };
 }
 
 // ============ 召喚処理 ============
 export function summonUnit(state, side, handIndex, col, insertIdx) {
+  if (state.gameOver || col < 0 || col > 2) return state;
   const hand = side === "blue" ? [...state.playerHand] : [...state.aiHand];
   const card = hand[handIndex];
-  if (!card) return state;
+  if (!card || card.type === "spell" || card.type === "magic") return state;
+  if (state.board[side][col].length >= 3) return state; // 列が満員なら召喚不可
 
   const cost = side === "blue" ? state.playerCost : state.aiCost;
-  const grave = side === "blue" ? [...(state.playerGrave || [])] : [...(state.aiGrave || [])];
-
-  // コスト計算（パッシブ減少）
-  const reduction = calcPassiveCostReduction(card, side, state.board, grave);
-  const finalCost = Math.max(0, card.cost - reduction);
+  const finalCost = effectiveSummonCost(card, side, state);
   if (cost < finalCost) return state;
 
   const board = cloneBoard(state.board);
   const log = [...state.log];
   const unit = makeUnitFromCard(card);
   unit.summonedTurn = state.turn;
-
-  board[side][col].splice(insertIdx, 0, unit);
+  const at = Math.max(0, Math.min(insertIdx ?? board[side][col].length, board[side][col].length));
+  board[side][col].splice(at, 0, unit);
   hand.splice(handIndex, 1);
   log.push(`${card.name}を召喚`);
 
-  // 召喚時効果
+  // 支払い・手札消費を先に確定してから召喚時効果を適用し、結果を上書きしない
+  const discountKey = side === "blue" ? "playerNextDiscount" : "aiNextDiscount";
+  const discountUsed = state[discountKey]?.attrs?.includes(card.attr);
+  let ns = {
+    ...state, board, log,
+    ...(side === "blue"
+      ? { playerHand: hand, playerCost: cost - finalCost }
+      : { aiHand: hand, aiCost: cost - finalCost }),
+    ...(discountUsed ? { [discountKey]: null } : {}),
+  };
+
   if (card.effect?.trigger === "on_summon") {
-    const ctx = { board, side, col, idx: insertIdx, hand, grave, log };
-    const targets = resolveTargets(card.effect.target, ctx);
-    Object.assign(state, applyAction(card.effect, targets, ctx, { ...state, board, log }));
+    const found = findUnit(ns.board, unit.uid);
+    if (found) {
+      const ctx = {
+        board: ns.board, side, col: found.col, idx: found.idx, selfUid: unit.uid,
+        hand: side === "blue" ? ns.playerHand : ns.aiHand,
+        grave: side === "blue" ? ns.playerGrave : ns.aiGrave, log,
+      };
+      ns = applyAction(card.effect, resolveTargets(card.effect.target, ctx), ctx, ns);
+    }
   }
-
-  const costUpd = side === "blue"
-    ? { playerHand: hand, playerCost: cost - finalCost, playerGrave: grave }
-    : { aiHand: hand, aiCost: cost - finalCost, aiGrave: grave };
-
-  const ns = { ...state, board, log, ...costUpd };
-  return checkVictory(board, state.turn).over ? { ...ns, gameOver: checkVictory(board, state.turn).winner } : ns;
+  const vc = checkVictory(ns.board, state.turn);
+  if (vc.over && !ns.gameOver) ns = { ...ns, gameOver: vc.winner };
+  return { ...ns, log };
 }
 
 // ============ 攻撃処理 ============
 export function attackUnit(state, side, atkCol, atkIdx, defCol, defIdx) {
-  const enem = side === "blue" ? "red" : "blue";
+  if (state.gameOver) return state;
+  const enem = otherSide(side);
   const board = cloneBoard(state.board);
   const log = [...state.log];
-  const attacker = board[side][atkCol][atkIdx];
-  const defender = board[enem][defCol][defIdx];
-  if (!attacker || !defender) return state;
+  const attacker = board[side][atkCol]?.[atkIdx];
+  const defender = board[enem][defCol]?.[defIdx];
+  if (!attacker || !defender || attacker.acted || attacker.atk <= 0) return state;
 
-  const bonus = calcForgeBonus(side, atkCol, atkIdx, board);
-  const dmg = attacker.atk + bonus;
-  defender.hp -= dmg;
+  const dmg = attacker.atk + calcForgeBonus(side, atkCol, atkIdx, board) +
+              calcFieldAtkBonus(attacker, side, board);
   attacker.acted = true;
   log.push(`${attacker.name}→${defender.name}に${dmg}ダメージ`);
 
-  // 機械属リンク
-  if (attacker.attr === "machine") {
-    [[atkCol-1,atkIdx],[atkCol+1,atkIdx],[atkCol,atkIdx-1],[atkCol,atkIdx+1]].forEach(([c2,i2]) => {
-      const u = board[side][c2]?.[i2];
-      if (!u || u.attr !== "machine" || !u.effect) return;
-      const ctx = { board, side, col: c2, idx: i2, log };
-      const targets = resolveTargets(u.effect.trigger === "link_machine" ? u.effect.target : "self", ctx);
-      applyAction(u.effect, targets, ctx, state);
-    });
-  }
+  // ダメージ（破壊時効果・コア勝敗含む）を共通処理で解決
+  let ns = applyAction(
+    { action: "damage", amount: dmg },
+    [{ side: enem, col: defCol, idx: defIdx, uid: defender.uid }],
+    { board, side, col: atkCol, idx: atkIdx, selfUid: attacker.uid, log },
+    { ...state, board, log },
+  );
 
-  // 攻撃時効果
-  if (attacker.effect?.trigger === "on_attack") {
-    const ctx = { board, side, col: atkCol, idx: atkIdx, log, damageDealt: dmg };
-    const targets = resolveTargets(attacker.effect.target, ctx);
-    Object.assign(state, applyAction(attacker.effect, targets, ctx, { ...state, board, log }));
-  }
-
-  let ns = { ...state, board, log };
-
-  if (defender.hp <= 0) {
-    // 破壊時効果
-    if (defender.effect?.trigger === "on_death") {
-      const ctx = { board, side: enem, col: defCol, idx: defIdx, log };
-      const targets = resolveTargets(defender.effect.target, ctx);
-      ns = applyAction(defender.effect, targets, ctx, ns);
+  // 機械属リンク: 隣接する機械ユニットの link_machine 効果だけが発動する
+  if (attacker.attr === "machine" && !ns.gameOver) {
+    const atkFound = findUnit(ns.board, attacker.uid);
+    if (atkFound) {
+      const adjUids = [[atkFound.col - 1, atkFound.idx], [atkFound.col + 1, atkFound.idx],
+                       [atkFound.col, atkFound.idx - 1], [atkFound.col, atkFound.idx + 1]]
+        .map(([c2, i2]) => ns.board[side][c2]?.[i2])
+        .filter(u => u && u.attr === "machine" && u.effect?.trigger === "link_machine")
+        .map(u => u.uid);
+      for (const uid of adjUids) {
+        const found = findUnit(ns.board, uid);
+        if (!found || ns.gameOver) continue;
+        const ctx = { board: ns.board, side, col: found.col, idx: found.idx, selfUid: uid, log };
+        ns = applyAction(found.unit.effect, resolveTargets(found.unit.effect.target, ctx), ctx, ns);
+      }
     }
-    if (defender.isCore) ns.gameOver = side;
-    board[enem][defCol].splice(defIdx, 1);
   }
 
-  const vc = checkVictory(board, state.turn);
-  if (vc.over && !ns.gameOver) ns.gameOver = vc.winner;
-  return ns;
+  // 攻撃時効果（攻撃者が生き残っている場合のみ）
+  if (attacker.effect?.trigger === "on_attack" && !ns.gameOver) {
+    const found = findUnit(ns.board, attacker.uid);
+    if (found) {
+      const ctx = {
+        board: ns.board, side, col: found.col, idx: found.idx, selfUid: attacker.uid,
+        log, damageDealt: dmg,
+        hand: side === "blue" ? ns.playerHand : ns.aiHand,
+        grave: side === "blue" ? ns.playerGrave : ns.aiGrave,
+      };
+      ns = applyAction(attacker.effect, resolveTargets(attacker.effect.target, ctx), ctx, ns);
+    }
+  }
+
+  const vc = checkVictory(ns.board, state.turn);
+  if (vc.over && !ns.gameOver) ns = { ...ns, gameOver: vc.winner };
+  return { ...ns, log };
 }
 
 // ============ スペル/魔法発動 ============
 export function activateCard(state, side, handIndex, targetInfo) {
+  if (state.gameOver) return state;
   const hand = side === "blue" ? [...state.playerHand] : [...state.aiHand];
   const card = hand[handIndex];
-  if (!card) return state;
-
+  if (!card || (card.type !== "spell" && card.type !== "magic")) return state;
   const cost = side === "blue" ? state.playerCost : state.aiCost;
   if (cost < card.cost) return state;
 
   const board = cloneBoard(state.board);
   const log = [...state.log];
   const grave = side === "blue" ? [...(state.playerGrave || [])] : [...(state.aiGrave || [])];
-
   log.push(`${card.name}を使用`);
 
-  // targetInfo があれば selectedTarget として context に渡す
-  const ctx = { board, side, col: targetInfo?.col, idx: targetInfo?.idx, hand, grave, log, selectedTarget: targetInfo };
-
-  let targets = [];
-  const e = card.effect;
-  if (e) {
-    if (targetInfo && e.target?.startsWith("select_")) {
-      targets = [{ side: targetInfo.side, col: targetInfo.col, idx: targetInfo.idx }];
-    } else {
-      targets = resolveTargets(e.target || "self", ctx);
-    }
-  }
-
-  let ns = applyAction(e || {}, targets, ctx, { ...state, board, log });
-
-  // スペルは墓地へ、魔法は手札に残る
+  // スペルは墓地へ、魔法は手札に残る。支払いと手札処理を先に確定する。
   if (card.type === "spell") {
     hand.splice(handIndex, 1);
     grave.push(card);
   }
+  let ns = {
+    ...state, board, log,
+    ...(side === "blue"
+      ? { playerHand: hand, playerCost: cost - card.cost, playerGrave: grave }
+      : { aiHand: hand, aiCost: cost - card.cost, aiGrave: grave }),
+  };
 
-  const costUpd = side === "blue"
-    ? { playerHand: hand, playerCost: cost - card.cost, playerGrave: grave }
-    : { aiHand: hand, aiCost: cost - card.cost, aiGrave: grave };
+  const e = card.effect;
+  if (e) {
+    const ctx = {
+      board: ns.board, side, col: targetInfo?.col, idx: targetInfo?.idx,
+      hand, grave, log, selectedTarget: targetInfo,
+    };
+    let targets;
+    if (targetInfo && e.target?.startsWith("select_")) {
+      const t = ns.board[targetInfo.side]?.[targetInfo.col]?.[targetInfo.idx];
+      targets = t ? [{ ...targetInfo, uid: t.uid }] : [];
+    } else {
+      targets = resolveTargets(e.target || "self", ctx);
+    }
+    ns = applyAction(e, targets, ctx, ns);
+  }
+  const vc = checkVictory(ns.board, state.turn);
+  if (vc.over && !ns.gameOver) ns = { ...ns, gameOver: vc.winner };
+  return { ...ns, log };
+}
 
-  ns = { ...ns, ...costUpd };
-  const vc = checkVictory(board, state.turn);
-  if (vc.over && !ns.gameOver) ns.gameOver = vc.winner;
-  return ns;
+// ============ 場のユニットの起動効果（成長 / サンドゴーレム / 土龍） ============
+export function activateUnitEffect(state, side, col, idx, targetInfo) {
+  if (state.gameOver) return state;
+  const board = cloneBoard(state.board);
+  const log = [...state.log];
+  const unit = board[side][col]?.[idx];
+  if (!unit || unit.acted || unit.effect?.trigger !== "activate") return state;
+  if (unit.effect.action === "growth" && unit.summonedTurn === state.turn) return state;
+
+  unit.acted = true;
+  let ns = { ...state, board, log };
+  const ctx = {
+    board: ns.board, side, col, idx, selfUid: unit.uid, log,
+    hand: side === "blue" ? ns.playerHand : ns.aiHand,
+    grave: side === "blue" ? ns.playerGrave : ns.aiGrave,
+    selectedTarget: targetInfo,
+  };
+  let targets;
+  if (targetInfo && unit.effect.target?.startsWith("select_")) {
+    const t = ns.board[targetInfo.side]?.[targetInfo.col]?.[targetInfo.idx];
+    targets = t ? [{ ...targetInfo, uid: t.uid }] : [];
+  } else {
+    targets = resolveTargets(unit.effect.target || "self", ctx);
+  }
+  ns = applyAction(unit.effect, targets, ctx, ns);
+  if (ns.growthFailed) {
+    // 条件カードが無ければ行動済みにしない
+    const { growthFailed, ...rest } = ns;
+    const found = findUnit(rest.board, unit.uid);
+    if (found) found.unit.acted = false;
+    ns = rest;
+  }
+  const vc = checkVictory(ns.board, state.turn);
+  if (vc.over && !ns.gameOver) ns = { ...ns, gameOver: vc.winner };
+  return { ...ns, log };
 }
