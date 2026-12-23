@@ -2,7 +2,8 @@ import { useState, useEffect } from 'react';
 import { ATTR_LABELS, GENERATOR_INFO, TYPES } from '../constants/index.js';
 import { CardGrid } from '../components/CardDesign.jsx';
 import { SkinPreview } from '../components/SkinFrame.jsx';
-import { getOwnedSkins, getDeckSkins, setCardSkin, getUsedSkinIds, pruneDeckSkins, renameDeckSkins } from '../skins/skinManager.js';
+import { getOwnedSkins, getDeckSkins, setCardSkin, getUsedSkinIds, pruneDeckSkins, renameDeckSkins, getSkinName } from '../skins/skinManager.js';
+import { isSealed } from '../engine/customCards.js';
 
 const DECK_SIZE = 15;
 const EMPTY_DECK = { name: "", counts: {}, generator: "water" };
@@ -80,6 +81,8 @@ export function DeckScreen({ cardPool, cardImages, onBack, activeDeck, onActiveD
   function newDeck() { setEditing({ ...EMPTY_DECK }); setEditingIdx(null); }
 
   function incCount(id) {
+    const card = cardPool.find(c => c.id === id);
+    if (card && isSealed(card)) { alert("封印カードはデッキに入れられません"); return; }
     // 上限判定は最新の counts から行う（stale な deckTotal だと連打で上限を超える）
     setEditing(e => {
       const counts = e.counts || {};
@@ -192,7 +195,7 @@ export function DeckScreen({ cardPool, cardImages, onBack, activeDeck, onActiveD
                     onClick={() => applySkin(s.instanceId)}
                     className={`flex flex-col items-center gap-0.5 p-0.5 border ${deckSkins[skinTargetKey] === s.instanceId ? "border-black bg-gray-100" : "border-gray-300"}`}>
                     <SkinPreview skin={s} w={32} h={46}/>
-                    <span style={{ fontSize: "0.38rem" }} className="truncate w-full text-center">{s.name}</span>
+                    <span style={{ fontSize: "0.38rem" }} className="truncate w-full text-center">{getSkinName(s)}</span>
                   </button>
                 ))}
                 {selectableSkins.length === 0 && (
@@ -222,7 +225,7 @@ export function DeckScreen({ cardPool, cardImages, onBack, activeDeck, onActiveD
                     <CardGrid card={card} image={cardImages?.[card.id] || card.image} skin={skin}/>
                   </div>
                   <span style={{ fontSize: "0.4rem" }} className="truncate w-full text-center">
-                    {skin ? skin.name : "スキンなし"}
+                    {skin ? getSkinName(skin) : "スキンなし"}
                   </span>
                 </button>
               );
@@ -260,6 +263,7 @@ export function DeckScreen({ cardPool, cardImages, onBack, activeDeck, onActiveD
           </div>
         </div>
 
+        <div className="text-xs text-gray-500 mb-1">カードを長押しで拡大表示できます。封印カード（コスト90以上）はデッキに入れられません。</div>
         {/* カードグリッド（横3枚） */}
         <div className="grid gap-2" style={{ gridTemplateColumns: "repeat(3,1fr)" }}>
           {filtered.map(c => (

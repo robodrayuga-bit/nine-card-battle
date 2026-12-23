@@ -123,17 +123,19 @@ export function Board({
               const isInsert = dropPreview && side === active && col === dropPreview.col && idx === dropPreview.insertIdx;
 
               let bg = "transparent";
-              if (selSet.has(unitKey)) bg = (selectedUnit && unit && skillReady(unit)) ? "rgba(255,190,0,0.35)" : "rgba(0,0,0,0.10)";
-              else if (attackSet.has(unitKey)) bg = "rgba(255,100,0,0.18)";
-              else if (moveSet.has(unitKey)) bg = "rgba(0,180,0,0.15)";
-              else if (spellSet.has(unitKey)) bg = "rgba(255,190,0,0.22)";
-              else if (isDrop) bg = "rgba(100,0,200,0.10)";
-              else if (growthSet.has(unitKey)) bg = "rgba(0,160,0,0.10)";
+              let ring = "none";
+              // 色面だけでなく枠線でも示す（薄い色だけだと見分けにくいため）
+              if (selSet.has(unitKey)) { bg = (selectedUnit && unit && skillReady(unit)) ? "rgba(255,190,0,0.35)" : "rgba(0,0,0,0.10)"; ring = "inset 0 0 0 3px #000"; }
+              else if (attackSet.has(unitKey)) { bg = "rgba(255,100,0,0.25)"; ring = "inset 0 0 0 3px #ea580c"; }
+              else if (moveSet.has(unitKey)) { bg = "rgba(0,180,0,0.22)"; ring = "inset 0 0 0 3px #16a34a"; }
+              else if (spellSet.has(unitKey)) { bg = "rgba(255,190,0,0.30)"; ring = "inset 0 0 0 3px #d97706"; }
+              else if (isDrop) { bg = "rgba(100,0,200,0.14)"; ring = "inset 0 0 0 2px #7c3aed"; }
+              else if (growthSet.has(unitKey)) { bg = "rgba(0,160,0,0.16)"; ring = "inset 0 0 0 2px #16a34a"; }
 
               return (
                 <div key={`${row}-${col}`}
                   data-cell="1" data-row={row} data-col={col}
-                  style={{ width: `${CELL}px`, height: `${CELL}px`, backgroundColor: bg, position: "relative", zIndex: 1 }}
+                  style={{ width: `${CELL}px`, height: `${CELL}px`, backgroundColor: bg, boxShadow: ring, position: "relative", zIndex: 1 }}
                   onClick={e => { e.stopPropagation(); if (clickSuppressed()) return; if (!gameOver) onCellClick(row, col); }}
                   onDragOver={e => onDragOver(e, row, col)}
                   onDrop={e => onDrop(e, row, col)}>

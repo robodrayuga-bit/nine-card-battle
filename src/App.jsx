@@ -10,6 +10,7 @@ import { SkinScreen } from './screens/SkinScreen.jsx';
 import { makeUnitFromCard } from './engine/effects.js';
 import { buildDeck, applyTurnStart } from './engine/battle.js';
 import { getDeckSkins, getOwnedSkins } from './skins/skinManager.js';
+import { validateCustomCard, validateBattleCards, isSealed } from './engine/customCards.js';
 
 const DECK_SIZE = 15;
 
@@ -17,6 +18,17 @@ const DECK_SIZE = 15;
 const ABSENT_NOTICE = 10;   // 「確認中」を表示
 const ABSENT_GONE = 30;     // 「切断」と表示
 const ABSENT_CLAIM = 60;    // 勝利して終了できる
+
+// 自作カードの永続化（リロードで消えないように）
+function loadCustomCards() {
+  try {
+    const saved = JSON.parse(localStorage.getItem("customCards") || "[]");
+    if (!Array.isArray(saved)) return [];
+    const officialIds = new Set(INITIAL_CARDS.map(c => String(c.id)));
+    return saved.filter(c => c && c.custom && !officialIds.has(String(c.id))
+      && validateCustomCard(c).ok);
+  } catch { return []; }
+}
 
 function loadActiveDeck() {
   try {
@@ -26,7 +38,8 @@ function loadActiveDeck() {
 }
 
 export default function App() {
-  const [cardPool, setCardPool] = useState(INITIAL_CARDS);
+  const [cardPool, setCardPool] = useState(() => [...INITIAL_CARDS, ...loadCustomCards()]);
+  const [rejectMsg, setRejectMsg] = useState("");
   const [cardImages, setCardImages] = useState({});
   const [screen, setScreen] = useState("lobby");
   const [activeDeck, setActiveDeck] = useState(() => loadActiveDeck());
@@ -43,6 +56,14 @@ export default function App() {
     if (validTotal !== DECK_SIZE) {
       alert(`デッキが${validTotal}枚です。${DECK_SIZE}枚ちょうどにしてください`);
       return false;
+    }
+    // 封印カード・予算超過の自作カードはどのモードでも使えない
+    for (const c of cardPool) {
+      if (!(deckCounts[c.id] > 0)) continue;
+      if (isSealed(c)) { alert(`封印カード「${c.name}」は使えません`); return false; }
+      if (c.custom && !validateCustomCard(c).ok) {
+        alert(`自作カード「${c.name}」が公平ポイント予算を超えています`); return false;
+      }
     }
     return true;
   }
@@ -101,6 +122,14 @@ export default function App() {
   // ---- PVP ----
   function handlePVPStateUpdate(newState) {
     if (newState) {
+      // 相手のカード定義を検証する（自作カードは定義ごと同期されるので、
+      // 予算超過・封印・改竄されたカードは受け付けない）
+      const v = validateBattleCards(newState, INITIAL_CARDS);
+      if (!v.ok) {
+        setRejectMsg(`相手のデッキに使えないカードがあります: ${v.reason}`);
+        return;
+      }
+      setRejectMsg("");
       // 受信した状態は送信し返さない（push は自分の操作時のみ）
       setBattle({
         ...newState,
@@ -166,6 +195,11 @@ export default function App() {
       const myDeck = withSkins(buildDeck(cardPool, deckCounts));
       const myHand = myDeck.splice(0, 4);
       const state = await joinRoom(id, myDeck, myHand, playerGenerator, coreSkin());
+      if (state && !validateBattleCards(state, INITIAL_CARDS).ok) {
+        alert(`相手のデッキに使えないカードがあります: ${validateBattleCards(state, INITIAL_CARDS).reason}`);
+        leaveRoom();
+        return;
+      }
       if (state) {
         const cs = coreSkin();
         if (cs && state.board?.red?.[1]?.[0]) state.board.red[1][0].skin = cs;
@@ -199,6 +233,19 @@ export default function App() {
     leaveToLobby();
   }
 
+  // 自作カードを保存（画像dataURLが大きすぎる場合は画像なしで保存を試みる）
+  useEffect(() => {
+    const customs = cardPool.filter(c => c.custom);
+    try {
+      localStorage.setItem("customCards", JSON.stringify(customs));
+    } catch {
+      try {
+        localStorage.setItem("customCards",
+          JSON.stringify(customs.map(c => ({ ...c, image: null }))));
+      } catch { /* 保存できない環境では諦める */ }
+    }
+  }, [cardPool]);
+
   // ---- カード管理 ----
   const nextCardIdRef = useRef(null);
   function addCard(data) {
@@ -207,11 +254,15 @@ export default function App() {
       nextCardIdRef.current =
         Math.max(0, ...cardPool.map(c => typeof c.id === "number" ? c.id : 0)) + 1;
     }
+    if (!validateCustomCard(data).ok) return;
     const id = nextCardIdRef.current++;
-    setCardPool(p => [...p, { ...data, id }]);
+    setCardPool(p => [...p, { ...data, id, custom: true }]);
   }
-  function editCard(id, data) { setCardPool(p => p.map(c => c.id === id ? { ...c, ...data } : c)); }
-  function deleteCard(id) { setCardPool(p => p.filter(c => c.id !== id)); }
+  function editCard(id, data) {
+    if (!validateCustomCard(data).ok) return;
+    setCardPool(p => p.map(c => c.id === id && c.custom ? { ...c, ...data, id, custom: true } : c));
+  }
+  function deleteCard(id) { setCardPool(p => p.filter(c => !(c.id === id && c.custom))); }
   function handleImageUpload(cardId, dataUrl) {
     setCardImages(p => ({ ...p, [cardId]: dataUrl }));
     setCardPool(p => p.map(c => c.id === cardId ? { ...c, image: dataUrl } : c));
@@ -257,6 +308,13 @@ export default function App() {
           cardImages={cardImages}
           pvpRole={pvpRole}
         />
+        {rejectMsg && (
+          <div className="fixed top-0 left-0 right-0 z-[62] pointer-events-none">
+            <div className="mx-auto max-w-sm bg-red-700 text-white text-xs text-center py-2 px-3">
+              {rejectMsg}
+            </div>
+          </div>
+        )}
         {isPvp && error && (
           <div className="fixed top-0 left-0 right-0 z-[61] pointer-events-none">
             <div className="mx-auto max-w-sm bg-red-700 text-white text-xs text-center py-2 px-3">

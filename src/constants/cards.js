@@ -22,7 +22,9 @@ Object.entries(imageUrls).forEach(([p, u]) => { URL_BY_FILE[p.split('/').pop()] 
 
 const FILE_FOR = {};
 Object.values(mapFiles).forEach(m =>
-  Object.entries(m).forEach(([file, who]) => { FILE_FOR[String(who)] = file; }));
+  Object.entries(m).forEach(([file, who]) => {
+    (Array.isArray(who) ? who : [who]).forEach(w => { FILE_FOR[String(w)] = file; });
+  }));
 
 function imageFor(id, name) {
   const file = FILE_FOR[String(id)] || FILE_FOR[name];

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, useEffect } from 'react';
 import { Zap } from 'lucide-react';
 import { Board } from '../components/Board.jsx';
 import { HandFan } from '../components/HandFan.jsx';
@@ -136,6 +136,24 @@ export function BattleScreen({
 
   const cancelIfBackground = e => { if (e.target === e.currentTarget) onCellClick(-1, -1); };
 
+  // 1画面に収める: 設計サイズ 384x800 を画面に合わせて縮小する（文字は大きくしない）
+  const DESIGN_W = 384, DESIGN_H = 800;
+  const [fit, setFit] = useState(1);
+  useEffect(() => {
+    const calc = () => {
+      const w = window.visualViewport?.width || window.innerWidth;
+      const h = window.visualViewport?.height || window.innerHeight;
+      setFit(Math.min(1, w / DESIGN_W, h / DESIGN_H));
+    };
+    calc();
+    window.addEventListener('resize', calc);
+    window.visualViewport?.addEventListener('resize', calc);
+    return () => {
+      window.removeEventListener('resize', calc);
+      window.visualViewport?.removeEventListener('resize', calc);
+    };
+  }, []);
+
   let resultText = null;
   if (isGameOver) {
     if (gameOver === "draw") resultText = "🤝 引き分け";
@@ -151,7 +169,7 @@ export function BattleScreen({
   else if (selectedSpell) guideText = `${selectedSpell.card?.name || "スペル"}: 対象をタップ`;
   else if (selectedGrowth) guideText = "成長で出す手札のカードをタップ";
   else if (draggingCard) guideText = isSpellCard(draggingCard.card) ? "盤面で離すと使用 / 外で離すとキャンセル" : "＋マスへドロップ（ユニットは最後尾）";
-  else if (phase === "summon") guideText = "";
+  else if (phase === "summon") guideText = "カードを長押しで拡大表示";
       else if (selUnit && skillReady(selUnit)) guideText = "もう一度タップでスキル発動 / 他をタップでキャンセル";
   else if (turn1block) guideText = "先行1T目は移動・攻撃不可";
   else if (selectedUnit) guideText = "緑=移動先 / 橙=攻撃先 / 他タップでキャンセル";
@@ -163,9 +181,15 @@ export function BattleScreen({
     : (active === "blue" ? "あなたの番" : "相手の番");
 
   return (
-    <div className="h-screen bg-white text-black px-2 py-2 flex flex-col select-none overflow-hidden"
+    <div className="bg-white text-black select-none overflow-hidden flex items-start justify-center"
+      style={{ height: "100dvh" }}
       onClick={cancelIfBackground}>
-      <div className="max-w-sm w-full mx-auto flex-1 flex flex-col relative min-h-0"
+      <div style={{ width: DESIGN_W * fit, height: DESIGN_H * fit, flexShrink: 0 }}>
+      <div className="flex flex-col relative"
+        style={{
+          width: DESIGN_W, height: DESIGN_H, padding: "8px",
+          transform: `scale(${fit})`, transformOrigin: "top left",
+        }}
         onClick={cancelIfBackground}>
 
         {confirmLeave && (
@@ -183,7 +207,7 @@ export function BattleScreen({
         <div className="flex items-center justify-between mb-1 px-1 flex-shrink-0">
           <button onClick={onRequestBack} className="text-black text-xs border border-black px-2 py-1">← ロビー</button>
           <div className="text-xs font-bold">TURN {turn}/25</div>
-          <div className="text-xs font-bold">{turnLabel}</div>
+          <div className={`text-xs font-bold px-2 py-0.5 border border-black ${handDisabled ? "bg-white text-gray-500" : "bg-black text-white"}`}>{turnLabel}</div>
         </div>
 
         <div className="flex items-center justify-between text-xs mb-1 px-1 flex-shrink-0">
@@ -269,6 +293,7 @@ export function BattleScreen({
             <div key={i} className={i === 0 ? "text-black font-bold" : "text-gray-500"}>・{l}</div>
           ))}
         </div>
+      </div>
       </div>
 
       {/* ドラッグ中に指へ追従するカード */}
