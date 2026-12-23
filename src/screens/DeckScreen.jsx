@@ -1,20 +1,18 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect } from 'react';
 import { ATTR_LABELS, GENERATOR_INFO, TYPES } from '../constants/index.js';
 import { CardGrid } from '../components/CardDesign.jsx';
 import { SkinPreview } from '../components/SkinFrame.jsx';
-import { getOwnedSkins, getDeckSkins, setCardSkin, getUsedSkinIds, pruneDeckSkins, renameDeckSkins, getSkinName } from '../skins/skinManager.js';
-import { isSealed } from '../engine/customCards.js';
-import { applyOverlay, compressImageFile, sanitizeOverlays } from '../engine/overlays.js';
+import { getOwnedSkins, getDeckSkins, setCardSkin, getUsedSkinIds, pruneDeckSkins, renameDeckSkins } from '../skins/skinManager.js';
 
 const DECK_SIZE = 15;
-const EMPTY_DECK = { name: "", counts: {}, generator: "water", overlays: {} };
+const EMPTY_DECK = { name: "", counts: {}, generator: "water" };
 const CORE_ENTRY = { id: "core", name: "コア", cost: 0, hp: 10, atk: 0, type: "unit", attr: "none", tags: [], desc: "" };
 
 export function DeckScreen({ cardPool, cardImages, onBack, activeDeck, onActiveDeckChange }) {
   const [decks, setDecks] = useState(() => {
-    try { const p = JSON.parse(localStorage.getItem("decks") || "[]"); return Array.isArray(p) ? p : []; } catch { return []; }
+    try { return JSON.parse(localStorage.getItem("decks") || "[]"); } catch { return []; }
   });
-  const [editing, setEditing] = useState({ ...EMPTY_DECK, ...(activeDeck || {}), counts: { ...(activeDeck?.counts || {}) }, overlays: sanitizeOverlays(activeDeck?.overlays) });
+  const [editing, setEditing] = useState({ ...EMPTY_DECK, ...(activeDeck || {}) });
   const [editingIdx, setEditingIdx] = useState(null);
 
   // スキン関連
@@ -29,7 +27,7 @@ export function DeckScreen({ cardPool, cardImages, onBack, activeDeck, onActiveD
   const [filterType, setFilterType] = useState("all");
   const [filterCost, setFilterCost] = useState("all");
 
-  const deckTotal = Object.values(editing.counts || {}).reduce((a, b) => a + (+b || 0), 0);
+  const deckTotal = Object.values(editing.counts || {}).reduce((a, b) => a + b, 0);
   const deckValid = deckTotal === DECK_SIZE;
 
   function refreshSkins() {
@@ -47,7 +45,7 @@ export function DeckScreen({ cardPool, cardImages, onBack, activeDeck, onActiveD
   }
 
   function saveDeck() {
-    if (!(editing.name || "").trim()) { alert("デッキ名を入力してください"); return; }
+    if (!editing.name.trim()) { alert("デッキ名を入力してください"); return; }
     if (!deckValid) { alert(`デッキは${DECK_SIZE}枚ちょうどにしてください（現在${deckTotal}枚）`); return; }
     const newDecks = [...decks];
     if (editingIdx !== null) {
@@ -65,7 +63,7 @@ export function DeckScreen({ cardPool, cardImages, onBack, activeDeck, onActiveD
   }
 
   function loadDeck(idx) {
-    setEditing({ ...EMPTY_DECK, ...decks[idx], counts: { ...(decks[idx]?.counts || {}) }, overlays: sanitizeOverlays(decks[idx]?.overlays) });
+    setEditing({ ...EMPTY_DECK, ...decks[idx] });
     setEditingIdx(idx);
     onActiveDeckChange(decks[idx]);
   }
@@ -82,18 +80,11 @@ export function DeckScreen({ cardPool, cardImages, onBack, activeDeck, onActiveD
   function newDeck() { setEditing({ ...EMPTY_DECK }); setEditingIdx(null); }
 
   function incCount(id) {
-    const card = cardPool.find(c => c.id === id);
-    if (card && isSealed(card)) { alert("封印カードはデッキに入れられません"); return; }
-    // 上限判定は最新の counts から行う（stale な deckTotal だと連打で上限を超える）
-    setEditing(e => {
-      const counts = e.counts || {};
-      const total = Object.values(counts).reduce((a, b) => a + (+b || 0), 0);
-      if (total >= DECK_SIZE) return e;
-      return { ...e, counts: { ...counts, [id]: (+counts[id] || 0) + 1 } };
-    });
+    if (deckTotal >= DECK_SIZE) return;
+    setEditing(e => ({ ...e, counts: { ...e.counts, [id]: (e.counts[id] || 0) + 1 } }));
   }
   function decCount(id) {
-    setEditing(e => ({ ...e, counts: { ...(e.counts || {}), [id]: Math.max(0, (+e.counts?.[id] || 0) - 1) } }));
+    setEditing(e => ({ ...e, counts: { ...e.counts, [id]: Math.max(0, (e.counts[id] || 0) - 1) } }));
   }
 
   function applySkin(instanceId) {
@@ -107,33 +98,8 @@ export function DeckScreen({ cardPool, cardImages, onBack, activeDeck, onActiveD
     refreshSkins();
   }
 
-  // オリジナル設定（名前・イラストの上書き。設定しなければ初期のまま）
-  const overlayImgRef = useRef(null);
-  const overlayTargetRef = useRef(null);
-  function setOverlay(cardId, patch) {
-    setEditing(e => {
-      const overlays = { ...(e.overlays || {}) };
-      const next = { ...(overlays[cardId] || {}), ...patch };
-      if (!next.name) delete next.name;
-      if (!next.image) delete next.image;
-      if (next.name || next.image) overlays[cardId] = next;
-      else delete overlays[cardId];
-      return { ...e, overlays };
-    });
-  }
-  async function handleOverlayImage(file) {
-    const cardId = overlayTargetRef.current;
-    if (!file || cardId == null) return;
-    try {
-      const dataUrl = await compressImageFile(file);
-      setOverlay(cardId, { image: dataUrl });
-    } catch {
-      alert("画像を読み込めませんでした");
-    }
-  }
-
   const filtered = cardPool.filter(c => {
-    if (search && !(c.name || "").includes(search)) return false;
+    if (search && !c.name.includes(search)) return false;
     if (filterAttr !== "all" && c.attr !== filterAttr) return false;
     if (filterType !== "all" && c.type !== filterType) return false;
     if (filterCost !== "all" && c.cost !== +filterCost) return false;
@@ -194,7 +160,7 @@ export function DeckScreen({ cardPool, cardImages, onBack, activeDeck, onActiveD
             <div className="text-xs font-bold mb-1">保存済みデッキ</div>
             <div className="flex flex-col gap-1">
               {decks.map((d, i) => {
-                const n = Object.values(d.counts || {}).reduce((a, b) => a + (+b || 0), 0);
+                const n = Object.values(d.counts || {}).reduce((a, b) => a + b, 0);
                 return (
                   <div key={i} className={`flex items-center gap-2 p-1 border ${editingIdx === i ? "border-black bg-gray-50" : "border-gray-200"}`}>
                     <button onClick={() => loadDeck(i)} className="flex-1 text-left text-sm font-bold truncate">{d.name}</button>
@@ -221,7 +187,7 @@ export function DeckScreen({ cardPool, cardImages, onBack, activeDeck, onActiveD
                     onClick={() => applySkin(s.instanceId)}
                     className={`flex flex-col items-center gap-0.5 p-0.5 border ${deckSkins[skinTargetKey] === s.instanceId ? "border-black bg-gray-100" : "border-gray-300"}`}>
                     <SkinPreview skin={s} w={32} h={46}/>
-                    <span style={{ fontSize: "0.38rem" }} className="truncate w-full text-center">{getSkinName(s)}</span>
+                    <span style={{ fontSize: "0.38rem" }} className="truncate w-full text-center">{s.name}</span>
                   </button>
                 ))}
                 {selectableSkins.length === 0 && (
@@ -248,71 +214,15 @@ export function DeckScreen({ cardPool, cardImages, onBack, activeDeck, onActiveD
                   onClick={() => setSkinTargetKey(skinTargetKey === key ? null : key)}
                   className={`flex flex-col items-center gap-0.5 p-0.5 border ${skinTargetKey === key ? "border-black bg-gray-50" : "border-gray-200"}`}>
                   <div className="w-full pointer-events-none">
-                    {(() => { const oc = applyOverlay(card, editing.overlays); return <CardGrid card={oc} image={oc.image || cardImages?.[card.id] || card.image} skin={skin}/>; })()}
+                    <CardGrid card={card} image={cardImages?.[card.id] || card.image} skin={skin}/>
                   </div>
                   <span style={{ fontSize: "0.4rem" }} className="truncate w-full text-center">
-                    {skin ? getSkinName(skin) : "スキンなし"}
+                    {skin ? skin.name : "スキンなし"}
                   </span>
                 </button>
               );
             })}
           </div>
-        </div>
-
-
-        {/* オリジナル設定（デッキ内カードの名前・イラスト上書き） */}
-        <div className="border border-black p-2 mb-3">
-          <div className="text-xs font-bold mb-1">オリジナル設定（名前・イラスト）</div>
-          <div className="text-xs text-gray-500 mb-2">
-            デッキのカードに自分の名前とイラストを設定できます。設定しなければ初期のままです。
-            性能は変わらず、相手の画面にも表示されます（元のカード名は長押し拡大で確認できます）。保存ボタンで確定します。
-          </div>
-          <input type="file" accept="image/*" className="hidden" ref={overlayImgRef}
-            onChange={e => { handleOverlayImage(e.target.files?.[0]); e.target.value = ""; }}/>
-          {cardPool.filter(c => (editing.counts?.[c.id] || 0) > 0).length === 0 && (
-            <div className="text-xs text-gray-400 text-center py-2">デッキにカードを入れると設定できます</div>
-          )}
-          <div className="flex flex-col gap-2">
-            {cardPool.filter(c => (editing.counts?.[c.id] || 0) > 0).map(c => {
-              const ov = editing.overlays?.[c.id] || {};
-              const oc = applyOverlay(c, editing.overlays);
-              return (
-                <div key={c.id} className="flex gap-2 items-start border border-gray-200 p-1.5">
-                  <div style={{ width: 59 }} className="flex-shrink-0 pointer-events-none">
-                    <CardGrid card={oc} image={oc.image || cardImages?.[c.id] || c.image}/>
-                  </div>
-                  <div className="flex-1 flex flex-col gap-1 min-w-0">
-                    <div className="text-xs text-gray-500 truncate">元のカード: {c.name}（×{editing.counts[c.id]}）</div>
-                    <input
-                      className="w-full border border-black px-2 py-1 text-sm"
-                      placeholder="オリジナル名（空欄なら初期のまま）"
-                      maxLength={20}
-                      value={ov.name || ""}
-                      onChange={e => setOverlay(c.id, { name: e.target.value ? e.target.value.replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 20) : null })}
-                    />
-                    <div className="flex gap-1">
-                      <button className="flex-1 border border-black text-xs py-1"
-                        onClick={() => { overlayTargetRef.current = c.id; overlayImgRef.current?.click(); }}>
-                        {ov.image ? "イラスト変更" : "イラスト設定"}
-                      </button>
-                      {(ov.name || ov.image) && (
-                        <button className="border border-gray-300 text-xs px-2 py-1"
-                          onClick={() => setOverlay(c.id, { name: null, image: null })}>
-                          リセット
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-          {Object.keys(editing.overlays || {}).length > 0 && (
-            <button className="w-full border border-black text-xs py-1 mt-2"
-              onClick={() => setEditing(e => ({ ...e, overlays: {} }))}>
-              オリジナル設定を全てリセット
-            </button>
-          )}
         </div>
 
         {/* 検索フィルター */}
@@ -345,7 +255,6 @@ export function DeckScreen({ cardPool, cardImages, onBack, activeDeck, onActiveD
           </div>
         </div>
 
-        <div className="text-xs text-gray-500 mb-1">カードを長押しで拡大表示できます。封印カード（コスト90以上）はデッキに入れられません。</div>
         {/* カードグリッド（横3枚） */}
         <div className="grid gap-2" style={{ gridTemplateColumns: "repeat(3,1fr)" }}>
           {filtered.map(c => (

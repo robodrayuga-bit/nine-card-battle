@@ -11,7 +11,7 @@ export function ZoomProvider({ children }) {
     <ZoomContext.Provider value={api}>
       {children}
       {item && (
-        <div className="fixed inset-0 z-[80] flex flex-col items-center justify-center bg-black/60 pointer-events-none">
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 pointer-events-none">
           <div style={{ width: 252, height: 367 }}>
             <CardLayout
               card={item.card}
@@ -21,11 +21,6 @@ export function ZoomProvider({ children }) {
               zoom={false}
             />
           </div>
-          {item.card?.baseName && item.card.baseName !== item.card.name && (
-            <div className="mt-2 bg-white text-black text-xs font-bold px-2 py-1">
-              元のカード: {item.card.baseName}
-            </div>
-          )}
         </div>
       )}
     </ZoomContext.Provider>

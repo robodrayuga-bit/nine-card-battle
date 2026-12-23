@@ -19,7 +19,7 @@ function fieldCount(state, side, unit, e) {
   const other = side === "blue" ? "red" : "blue";
   const sides = e.scope === "enemy" ? [other] : e.scope === "both" ? [side, other] : [side];
   let n = 0;
-  sides.forEach(sd => (state.board[sd] || []).flat().forEach(u => {
+  sides.forEach(sd => state.board[sd].flat().forEach(u => {
     if (!u) return;
     if (u === unit && e.includeSelf === false) return;
     if (matchFilter(u, e.filter)) n++;
@@ -28,8 +28,7 @@ function fieldCount(state, side, unit, e) {
 }
 
 function checkCondition(cond, ctx) {
-  if (!cond?.type) return false;
-  const { unit, ci, ri, board, side, cost = 0, hand = [] } = ctx;
+  const { unit, ci, ri, board, side, cost, hand } = ctx;
   switch (cond.type) {
     case "cost_gte": return cost >= cond.value;
     case "cost_lte": return cost <= cond.value;
@@ -41,7 +40,7 @@ function checkCondition(cond, ctx) {
     case "field_attr":
       return board[side].flat().filter(u => u && u.attr === cond.value).length >= (cond.count || 1);
     case "col_attr":
-      return (board[side][ci] || []).filter(u => u && u.attr === cond.value).length >= (cond.count || 1);
+      return board[side][ci].filter(u => u && u.attr === cond.value).length >= (cond.count || 1);
     case "row_attr":
       return board[side].map(c => c[ri]).filter(u => u && u.attr === cond.value).length >= (cond.count || 1);
     default: return false;
@@ -49,16 +48,11 @@ function checkCondition(cond, ctx) {
 }
 
 function applyCondEffect(effect, unit) {
-  if (!effect?.type) return;
   switch (effect.type) {
     case "atk_up":    unit.atk += effect.value; break;
     case "vrange_up": unit.vRange += effect.value; break;
     case "hp_up":     unit.hp = Math.min(unit.maxHp, unit.hp + effect.value); break;
-    case "tag_add":
-    case "add_tag":   // カード定義側の表記ゆれ
-      if (!Array.isArray(unit.tags)) unit.tags = [];
-      if (!unit.tags.includes(effect.value)) unit.tags.push(effect.value);
-      break;
+    case "tag_add":   if (!unit.tags.includes(effect.value)) unit.tags.push(effect.value); break;
     default: break;
   }
 }
@@ -69,7 +63,7 @@ export function applyConditionals(state, side) {
     const cost = s === "blue" ? state.playerCost : state.aiCost;
     const hand = (s === "blue" ? state.playerHand : state.aiHand) || [];
 
-    (state.board[s] || []).forEach((col, ci) => col.forEach((unit, ri) => {
+    state.board[s].forEach((col, ci) => col.forEach((unit, ri) => {
       if (!unit) return;
       const act = unit.effect?.action;
       const atkField = act === "atk_plus_by_field";
@@ -87,7 +81,6 @@ export function applyConditionals(state, side) {
         : unit.conditional ? [unit.conditional] : [];
       
       list.forEach(item => {
-        if (!item || typeof item !== "object") return;
         // ★ここでネスト形式 ({ condition, effect }) と フラット形式 ({ type, value, effect }) の両方に対応させる
         const condition = item.condition || item;
         const effect = item.effect;

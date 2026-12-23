@@ -3,13 +3,6 @@ import { useRef, useEffect, useState } from 'react';
 import { SkinFrame } from './SkinFrame.jsx';
 import { useZoomPress } from './zoomContext.js';
 
-// 属性色（絵なしカードのプレースホルダー用）
-const ATTR_COLORS = {
-  none: "#e5e7eb", machine: "#cbd5e1", dragon: "#fecaca", wall: "#d6d3d1",
-  earth: "#fde68a", grass: "#bbf7d0", bug: "#d9f99d",
-  crystal: "#fbcfe8", trump: "#e0e7ff", eu: "#bfdbfe",
-};
-
 export const CARD_W = 59;
 export const CARD_H = 86;
 
@@ -109,27 +102,13 @@ export function CardLayout({
       {/* イラスト */}
       <div className="relative flex-shrink-0" style={{ height:`${illH}px` }}>
         {image
-          ? <img src={image} alt={card.name} draggable={false} loading="lazy" decoding="async"
-              className="absolute inset-0 w-full h-full object-cover"/>
-          : <div className="absolute inset-0 flex items-center justify-center"
-              style={{ backgroundColor: ATTR_COLORS[card.attr] || ATTR_COLORS.none }}>
-              <span className="font-bold text-gray-600" style={{ fontSize:`${16*scale}px`, lineHeight:1 }}>
-                {ATTR_LABELS[card.attr] || (card.name || "?").slice(0, 1)}
+          ? <img src={image} alt={card.name} draggable={false} className="absolute inset-0 w-full h-full object-cover"/>
+          : <div className="absolute inset-0 bg-gray-50 flex items-center justify-center">
+              <span className="text-gray-300" style={{ fontSize:`${5*scale}px` }}>
+                {ATTR_LABELS[card.attr] || ""}
               </span>
             </div>
         }
-        {card.cost >= 90 && (
-          <div className="absolute font-bold text-white bg-black"
-            style={{ right:0, top:0, fontSize:`${5*scale}px`, padding:`${1*scale}px ${2*scale}px`, lineHeight:1.2 }}>
-            封印
-          </div>
-        )}
-        {card.custom && (
-          <div className="absolute font-bold text-black bg-yellow-300"
-            style={{ left:0, top:0, fontSize:`${5*scale}px`, padding:`${1*scale}px ${2*scale}px`, lineHeight:1.2 }}>
-            自作
-          </div>
-        )}
       </div>
 
       {/* 境界線 */}

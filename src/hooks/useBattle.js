@@ -1,6 +1,5 @@
 import { useState, useEffect } from 'react';
 import { CORE_CARD } from '../constants/cards.js';
-import { MAX_TURNS } from '../constants/index.js';
 import { makeUnitFromCard, unitToCard, resolveTargets, applyAction } from '../engine/effects.js';
 import { applyConditionals } from '../engine/conditionals.js';
 import { canOverclock, canUseActive, skillReady } from '../engine/skills.js';
@@ -81,7 +80,7 @@ function runSkill(prev, col, idx) {
   return prev;
 }
 
-function initBattle(mode, cardPool, deckCounts, playerGenerator, deckSkins, ownedSkins, deckName, myOverlays) {
+function initBattle(mode, cardPool, deckCounts, playerGenerator, deckSkins, ownedSkins, deckName) {
   const name = deckName || "noname";
   const pDeck = buildDeck(cardPool, deckCounts);
   const rDeck = buildDeck(cardPool, deckCounts);
@@ -111,15 +110,13 @@ function initBattle(mode, cardPool, deckCounts, playerGenerator, deckSkins, owne
     turn: 1, active: "blue", firstPlayer: "blue",
     playerGenerator, aiGenerator: "water",
     mode, phase: "summon",
-    // オリジナル設定: 自分は青。1人回しは両側同じデッキなので両方に適用、AI戦は相手なし
-    overlays: { blue: myOverlays || {}, red: mode === "solo" ? (myOverlays || {}) : {} },
     ...CLEAR_SEL,
     log: ["バトル開始！"], gameOver: null,
   };
   return applyTurnStart(state, "blue", playerGenerator);
 }
 
-export function useBattle(cardPool, deckCounts, playerGenerator, onAction, deckSkins, ownedSkins, deckName, myOverlays) {
+export function useBattle(cardPool, deckCounts, playerGenerator, onAction, deckSkins, ownedSkins, deckName) {
   const [battle, setBattle] = useState(null);
   const [confirmLeave, setConfirmLeave] = useState(false);
   const push = () => setTimeout(() => onAction?.(), 50);
@@ -134,25 +131,13 @@ export function useBattle(cardPool, deckCounts, playerGenerator, onAction, deckS
           let ns = { ...prev, ...result };
           if (!result.gameOver) {
             const board = cloneBoard(ns.board);
-            // AI側の一時ATKアップはAIターン終了で切れる
             board.red.forEach(col => col.forEach(u => {
               if (u?.atkTempUp) { u.atk -= u.atkTempUp; u.atkTempUp = 0; }
             }));
-            // 最終ターンが終わったら判定（次のターンを作らない）
-            if (prev.turn >= MAX_TURNS) {
-              const vc = checkVictory(board, MAX_TURNS + 1);
-              return { ...ns, board, ...CLEAR_SEL, gameOver: vc.winner,
-                       log: [...ns.log, vc.reason] };
-            }
             ns = { ...ns, board, active: "blue", turn: prev.turn + 1, ...CLEAR_SEL };
             ns = applyTurnStart(ns, "blue", prev.playerGenerator);
             resetSkills(ns, "blue");
-            const vc = checkVictory(ns.board, ns.turn);
-            if (vc.over) {
-              ns = { ...ns, gameOver: vc.winner, log: [...ns.log, vc.reason] };
-            } else {
-              ns.log = [...ns.log, `あなたのターン (Turn ${ns.turn})`];
-            }
+            ns.log = [...ns.log, `あなたのターン (Turn ${ns.turn})`];
           }
           return ns;
         });
@@ -163,7 +148,7 @@ export function useBattle(cardPool, deckCounts, playerGenerator, onAction, deckS
 
   function startBattle(mode) {
     setConfirmLeave(false);
-    setBattle(initBattle(mode, cardPool, deckCounts, playerGenerator, deckSkins, ownedSkins, deckName, myOverlays));
+    setBattle(initBattle(mode, cardPool, deckCounts, playerGenerator, deckSkins, ownedSkins, deckName));
   }
 
   function requestBack() {
@@ -177,12 +162,9 @@ export function useBattle(cardPool, deckCounts, playerGenerator, onAction, deckS
   }
 
   // ===== フェーズ進行（戻れない） =====
-  function nextPhase(expectedActive, expectedPhase) {
+  function nextPhase() {
     setBattle(prev => {
       if (!prev || prev.gameOver) return prev;
-      // 連打・ターン終了直後の古いクリックで相手のフェーズを進めない
-      if (expectedActive && prev.active !== expectedActive) return prev;
-      if (expectedPhase && (prev.phase || "summon") !== expectedPhase) return prev;
       const i = PHASE_ORDER.indexOf(prev.phase || "summon");
       if (i < 0 || i >= PHASE_ORDER.length - 1) return prev;
       return { ...prev, phase: PHASE_ORDER[i + 1], ...CLEAR_SEL };
@@ -191,11 +173,9 @@ export function useBattle(cardPool, deckCounts, playerGenerator, onAction, deckS
   }
 
   // ===== ターン終了 =====
-  function endTurn(expectedActive) {
+  function endTurn() {
     setBattle(prev => {
       if (!prev || prev.gameOver) return prev;
-      // 連打で相手のターンまで飛ばさない（クリック時点の手番と一致する場合のみ）
-      if (expectedActive && prev.active !== expectedActive) return prev;
       const board = cloneBoard(prev.board);
       const cur = prev.active;
       const next = cur === "blue" ? "red" : "blue";
@@ -216,26 +196,13 @@ export function useBattle(cardPool, deckCounts, playerGenerator, onAction, deckS
         }
       });
 
-      // 25ターン目が終わったら判定（26ターン目を作らない）
-      if (prev.turn >= MAX_TURNS) {
-        const vc = checkVictory(board, MAX_TURNS + 1);
-        return { ...prev, board, [gk]: grave, ...CLEAR_SEL, gameOver: vc.winner,
-                 log: [...log, vc.reason] };
-      }
-
       const vc = checkVictory(board, prev.turn);
       if (vc.over) return { ...prev, board, [gk]: grave, gameOver: vc.winner, log: [...log, vc.reason] };
 
       let ns = { ...prev, board, [gk]: grave, log, active: next, turn: prev.turn + 1, ...CLEAR_SEL };
       ns = applyTurnStart(ns, next, next === "blue" ? prev.playerGenerator : prev.aiGenerator);
       resetSkills(ns, next);
-      // ターン開始時の施設効果でコアが落ちた場合も決着させる
-      const vc2 = checkVictory(ns.board, ns.turn);
-      if (vc2.over) {
-        ns = { ...ns, gameOver: vc2.winner, log: [...ns.log, vc2.reason] };
-      } else {
-        ns.log = [...ns.log, `${next === "blue" ? "あなた" : "相手"}のターン (Turn ${ns.turn})`];
-      }
+      ns.log = [...ns.log, `${next === "blue" ? "あなた" : "相手"}のターン (Turn ${ns.turn})`];
       return ns;
     });
     push();
@@ -245,7 +212,6 @@ export function useBattle(cardPool, deckCounts, playerGenerator, onAction, deckS
   function handleAbility() {
     setBattle(prev => {
       if (!prev || prev.gameOver || !prev.selectedUnit) return prev;
-      if (prev.mode === "pve" && prev.active === "red") return prev;
       const { col, idx } = prev.selectedUnit;
       const u = prev.board[prev.active]?.[col]?.[idx];
       if (!hasAbility(u)) return prev;
@@ -293,18 +259,13 @@ export function useBattle(cardPool, deckCounts, playerGenerator, onAction, deckS
         return { ...prev, ...CLEAR_SEL };
       }
 
-      // スペル対象指定中（手番側＝ゲストなら red の手札から発動する）
+      // スペル対象指定中
       if (selectedSpell) {
         const { handIndex, card } = selectedSpell;
         if (!isValidSpellTarget(card, active, side, tapped)) return { ...prev, selectedSpell: null };
-        // 選択後に手札がずれていても、選んだカード自体を発動する
-        const hand = active === "blue" ? prev.playerHand : prev.aiHand;
-        const hi = card?._k ? hand.findIndex(c => c._k === card._k) : handIndex;
-        if (hi < 0 || !hand[hi]) return { ...prev, selectedSpell: null };
-        const ns = activateCard(prev, active, hi, { side, col, idx });
-        if (ns === prev) return { ...prev, selectedSpell: null }; // コスト不足など
+        const ns = activateCard(prev, active, handIndex, { side, col, idx });
         push();
-        return { ...ns, ...CLEAR_SEL };
+        return { ...ns, selectedSpell: null };
       }
 
       // 選択できるか: 行動フェーズで未行動 / 場の能力持ち / スキル発動できる状態
@@ -384,8 +345,7 @@ export function useBattle(cardPool, deckCounts, playerGenerator, onAction, deckS
   // ===== 成長: 手札から選んで召喚 =====
   function handleGrowthSelect(handIndex) {
     setBattle(prev => {
-      if (!prev || prev.gameOver || !prev.selectedGrowth) return prev;
-      if (prev.mode === "pve" && prev.active === "red") return prev;
+      if (!prev || !prev.selectedGrowth) return prev;
       if ((prev.phase || "summon") !== "summon") return prev;
       const { active, selectedGrowth } = prev;
       const { col, unit: gu } = selectedGrowth;
@@ -398,20 +358,12 @@ export function useBattle(cardPool, deckCounts, playerGenerator, onAction, deckS
 
       const card = hand[handIndex];
       if (!card) return prev;
-      // 成長先は場に出るカードのみ（スペル/魔法には成長できない）
-      if (card.type === "spell" || card.type === "magic") return prev;
       const e = gu.effect;
       const attrs = Array.isArray(e.filter?.attr) ? e.filter.attr : [e.filter?.attr];
       if (!attrs.includes(card.attr) || card.cost > (e.maxCost ?? 99)) return prev;
 
       const gi = board[active][col].findIndex(u => u.uid === gu.uid);
       if (gi === -1) return prev;
-      // 選択後に状態が変わっていたら成長させない
-      // （同ターンに出た/成長したユニットはそのターン再成長できない）
-      const cur = board[active][col][gi];
-      if (cur.effect?.action !== "growth" || cur.acted || cur.summonedTurn === prev.turn) {
-        return { ...prev, selectedGrowth: null };
-      }
       grave.push(unitToCard(board[active][col].splice(gi, 1)[0]));
 
       const nu = makeUnitFromCard(card);
@@ -438,23 +390,21 @@ export function useBattle(cardPool, deckCounts, playerGenerator, onAction, deckS
       const card = hand[handIndex];
       if (!card) return prev;
       const isSpell = card.type === "spell" || card.type === "magic";
-      // 成功したら古い選択（座標・手札index）を残さない。失敗時は送信もしない
-      const done = ns => {
-        if (ns === prev) return prev;
-        push();
-        return { ...ns, ...CLEAR_SEL };
-      };
 
       // スペル・魔法はいつでも（盤面へのドロップで使用）
       if (isSpell) {
         if (!card.targetType || card.targetType === "none") {
-          return done(activateCard(prev, active, handIndex, null));
+          const ns = activateCard(prev, active, handIndex, null);
+          push();
+          return ns;
         }
         if (row >= 0) {
           const { side, idx } = rowToCoord(row);
           const target = prev.board[side]?.[col]?.[idx];
           if (isValidSpellTarget(card, active, side, target)) {
-            return done(activateCard(prev, active, handIndex, { side, col, idx }));
+            const ns = activateCard(prev, active, handIndex, { side, col, idx });
+            push();
+            return ns;
           }
         }
         return { ...prev, ...CLEAR_SEL, selectedSpell: { handIndex, card } };
@@ -469,7 +419,9 @@ export function useBattle(cardPool, deckCounts, playerGenerator, onAction, deckS
       if (len >= 3) return prev;
       // ユニットは最後尾、施設はどこでも
       const insertIdx = card.type === "facility" ? Math.min(idx, len) : len;
-      return done(summonUnit(prev, active, handIndex, col, insertIdx));
+      const ns = summonUnit(prev, active, handIndex, col, insertIdx);
+      push();
+      return ns;
     });
   }
 

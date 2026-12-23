@@ -1,26 +1,17 @@
 import { ATTRS } from '../constants/index.js';
 
-export { applyConditionals } from './conditionals.js';
-
 const attrList = f => (Array.isArray(f?.attr) ? f.attr : [f?.attr]);
-const isPassive = e => !e?.trigger || e.trigger === "passive";
-
-// 対象は座標に加えて uid を持たせ、破壊で列が詰まっても同じユニットを指せるようにする
-const targetOf = (board, side, col, idx) => {
-  const u = board[side]?.[col]?.[idx];
-  return u ? { side, col, idx, uid: u.uid } : null;
-};
 
 // ===== ターゲット解決 =====
 export function resolveTargets(target, ctx) {
   const { board, side, col, idx, hand } = ctx;
   const enem = side === "blue" ? "red" : "blue";
-  const magnets = board[enem].flat().filter(u => u?.effect?.action === "magnet" && isPassive(u.effect));
+  const magnets = board[enem].flat().filter(u => u?.effect?.action === "magnet");
 
   const allEnemyUnits = () => {
     const list = [];
     board[enem].forEach((c, ci) => c.forEach((u, ii) => {
-      if (u) list.push(targetOf(board, enem, ci, ii));
+      if (u) list.push({ side: enem, col: ci, idx: ii });
     }));
     return list;
   };
@@ -28,7 +19,7 @@ export function resolveTargets(target, ctx) {
   const pickRandom = list => {
     if (list.length === 0) return null;
     if (magnets.length > 0) {
-      const m = list.filter(t => magnets.some(mg => mg.uid === t.uid));
+      const m = list.filter(t => board[t.side][t.col][t.idx]?.effect?.action === "magnet");
       if (m.length > 0) return m[Math.floor(Math.random() * m.length)];
     }
     return list[Math.floor(Math.random() * list.length)];
@@ -38,29 +29,27 @@ export function resolveTargets(target, ctx) {
 
   switch (target) {
     case "self":
-      return [targetOf(board, side, col, idx)].filter(Boolean);
+      return [{ side, col, idx }];
     case "random_enemy":
       return [pickRandom(allEnemyUnits())].filter(Boolean);
     case "all_enemy_front":
-      return board[enem].map((c, ci) => targetOf(board, enem, ci, 0)).filter(Boolean);
+      return board[enem].map((c, ci) => (c[0] ? { side: enem, col: ci, idx: 0 } : null)).filter(Boolean);
     case "enemy_core":
-      return board[enem].flatMap((c, ci) => c.map((u, ii) => (u?.isCore ? targetOf(board, enem, ci, ii) : null))).filter(Boolean);
+      return board[enem].flatMap((c, ci) => c.map((u, ii) => (u?.isCore ? { side: enem, col: ci, idx: ii } : null))).filter(Boolean);
     case "adj_all": {
-      // 自陣内の上下左右 + 前列同士が向かい合う敵前列のみ（敵陣の同じ座標は隣接ではない）
-      const out = adjacent.map(([c, i]) => targetOf(board, side, c, i)).filter(Boolean);
-      if (idx === 0) {
-        const t = targetOf(board, enem, col, 0);
-        if (t) out.push(t);
-      }
+      const out = [];
+      adjacent.forEach(([c, i]) => {
+        if (board[side]?.[c]?.[i]) out.push({ side, col: c, idx: i });
+        if (board[enem]?.[c]?.[i]) out.push({ side: enem, col: c, idx: i });
+      });
       return out;
     }
     case "adj_wall":
       return adjacent
         .filter(([c, i]) => board[side]?.[c]?.[i]?.attr === ATTRS.WALL)
-        .map(([c, i]) => targetOf(board, side, c, i))
-        .filter(Boolean);
+        .map(([c, i]) => ({ side, col: c, idx: i }));
     case "enemy_front_col":
-      return [targetOf(board, enem, col, 0)].filter(Boolean);
+      return board[enem][col]?.[0] ? [{ side: enem, col, idx: 0 }] : [];
     case "hand":
       return hand ? [{ hand: true }] : [];
     case "grave":
@@ -86,86 +75,58 @@ export function unitToCard(u) {
 
 // ===== アクション実行 =====
 export function applyAction(effect, targets, ctx, state) {
-  if (!effect?.action) return state;
   const { side, col, idx, log } = ctx;
   let s = { ...state };
   const enem = side === "blue" ? "red" : "blue";
   const say = msg => { if (log) log.push(msg); };
-  targets = targets || [];
 
-  // 対象ユニットを uid（なければ座標）で引き直す。破壊で列が詰まってもずれない
-  const findUnit = t => {
-    if (!t || t.hand || t.grave) return null;
-    if (t.uid) {
-      for (const sd of ["blue", "red"])
-        for (let ci = 0; ci < 3; ci++) {
-          const ii = s.board[sd][ci].findIndex(u => u?.uid === t.uid);
-          if (ii >= 0) return { side: sd, col: ci, idx: ii, unit: s.board[sd][ci][ii] };
-        }
-      return null;
-    }
-    const u = s.board[t.side]?.[t.col]?.[t.idx];
-    return u ? { side: t.side, col: t.col, idx: t.idx, unit: u } : null;
-  };
-  const targetUnits = () => targets.map(findUnit).filter(Boolean).map(f => f.unit);
-
-  const locate = u => {
-    for (const sd of ["blue", "red"])
-      for (let ci = 0; ci < 3; ci++) {
-        const ii = s.board[sd][ci].indexOf(u);
-        if (ii >= 0) return { side: sd, col: ci, idx: ii, unit: u };
-      }
-    return null;
-  };
-
-  const dealDamage = (u, amount) => {
-    if (!u || u._deathResolved) return;
-    const loc = locate(u);
-    if (!loc) return;
+  const dealDamage = (tside, tcol, tidx, amount) => {
+    const u = s.board[tside]?.[tcol]?.[tidx];
+    if (!u) return;
     u.hp -= amount;
     say(`${u.name}に${amount}ダメージ`);
     if (u.hp > 0) return;
 
-    u._deathResolved = true; // on_death の連鎖で二重に発動・除去しない
     if (u.effect?.trigger === "on_death") {
-      const cur = locate(u) || loc;
-      const dctx = { ...ctx, board: s.board, side: cur.side, col: cur.col, idx: cur.idx };
+      const dctx = { ...ctx, board: s.board, side: tside, col: tcol, idx: tidx };
       s = applyAction(u.effect, resolveTargets(u.effect.target, dctx), dctx, s);
     }
-    if (u.isCore && !s.gameOver) s.gameOver = loc.side === "blue" ? "red" : "blue";
+    if (u.isCore) s.gameOver = tside === "blue" ? "red" : "blue";
 
-    const after = locate(u);
-    if (after) {
-      s.board[after.side][after.col].splice(after.idx, 1);
+    const at = s.board[tside][tcol].indexOf(u);
+    if (at >= 0) {
+      s.board[tside][tcol].splice(at, 1);
       if (!u.isCore) {
-        const gk = after.side === "blue" ? "playerGrave" : "aiGrave";
+        const gk = tside === "blue" ? "playerGrave" : "aiGrave";
         s = { ...s, [gk]: [...(s[gk] || []), unitToCard(u)] };
       }
     }
   };
 
   switch (effect.action) {
-    case "damage": {
-      const units = targetUnits(); // 先に全対象を確定してから当てる（indexずれ防止）
-      units.forEach(u => dealDamage(u, effect.amount));
+    case "damage":
+      targets.forEach(t => dealDamage(t.side, t.col, t.idx, effect.amount));
       break;
-    }
 
     case "damage_multi": {
-      let all = s.board[enem].flat().filter(Boolean);
-      const magnets = all.filter(u => u.effect?.action === "magnet" && isPassive(u.effect));
-      if (magnets.length > 0) all = magnets; // 磁力持ちがいればランダム対象はそちらへ
+      const all = [];
+      s.board[enem].forEach((c, ci) => c.forEach((u, ii) => { if (u) all.push({ col: ci, idx: ii, u }); }));
       const hits = new Map();
       for (let i = 0; i < (effect.times || 1) && all.length; i++) {
-        const u = all[Math.floor(Math.random() * all.length)];
-        hits.set(u, (hits.get(u) || 0) + 1);
+        const p = all[Math.floor(Math.random() * all.length)];
+        hits.set(p.u, (hits.get(p.u) || 0) + 1);
       }
-      hits.forEach((cnt, u) => dealDamage(u, effect.amount * cnt));
+      hits.forEach((cnt, u) => {
+        const ci = s.board[enem].findIndex(c => c.includes(u));
+        if (ci >= 0) dealDamage(enem, ci, s.board[enem][ci].indexOf(u), effect.amount * cnt);
+      });
       break;
     }
 
     case "heal":
-      targetUnits().forEach(u => {
+      targets.forEach(t => {
+        const u = s.board[t.side]?.[t.col]?.[t.idx];
+        if (!u) return;
         const v = effect.amount === "damage_dealt" ? (ctx.damageDealt || 0) : effect.amount;
         u.hp = Math.min(u.maxHp, u.hp + v);
       });
@@ -173,14 +134,18 @@ export function applyAction(effect, targets, ctx, state) {
 
     case "atk_up":
       // 永続のATK上昇（条件付き効果の再計算で消えないよう基礎値も上げる）
-      targetUnits().forEach(u => {
+      targets.forEach(t => {
+        const u = s.board[t.side]?.[t.col]?.[t.idx];
+        if (!u) return;
         u.atk += effect.amount;
         if (u.baseAtk != null) u.baseAtk += effect.amount;
       });
       break;
 
     case "atk_up_temp":
-      targetUnits().forEach(u => {
+      targets.forEach(t => {
+        const u = s.board[t.side]?.[t.col]?.[t.idx];
+        if (!u) return;
         u.atk += effect.amount;
         u.atkTempUp = (u.atkTempUp || 0) + effect.amount;
       });
@@ -196,9 +161,9 @@ export function applyAction(effect, targets, ctx, state) {
     case "draw": {
       const dk = side === "blue" ? "playerDeck" : "aiDeck";
       const hk = side === "blue" ? "playerHand" : "aiHand";
-      const deck = [...(s[dk] || [])];
-      const drawn = deck.splice(0, effect.amount || 1);
-      s = { ...s, [dk]: deck, [hk]: [...(s[hk] || []), ...drawn] };
+      const deck = [...s[dk]];
+      const drawn = deck.splice(0, effect.amount);
+      s = { ...s, [dk]: deck, [hk]: [...s[hk], ...drawn] };
       say(`${drawn.length}枚ドロー`);
       break;
     }
@@ -208,7 +173,7 @@ export function applyAction(effect, targets, ctx, state) {
       sides.forEach(sd => {
         const dk = sd === "blue" ? "playerDeck" : "aiDeck";
         const hk = sd === "blue" ? "playerHand" : "aiHand";
-        s = { ...s, [dk]: [], [hk]: [...(s[hk] || []), ...(s[dk] || [])] };
+        s = { ...s, [dk]: [], [hk]: [...s[hk], ...s[dk]] };
       });
       say(effect.both ? "お互いのプレイヤーが山札を全て引いた" : "山札を全て引いた");
       break;
@@ -220,35 +185,39 @@ export function applyAction(effect, targets, ctx, state) {
       const attrs = attrList(effect.filter);
       const grave = s[gk] || [];
       const back = grave.filter(c => attrs.includes(c.attr));
-      const deck = [...(s[dk] || [])];
+      const deck = [...s[dk]];
       back.forEach(c => deck.splice(Math.floor(Math.random() * (deck.length + 1)), 0, c));
       s = { ...s, [gk]: grave.filter(c => !attrs.includes(c.attr)), [dk]: deck };
       say(`墓地の${back.length}枚をデッキに戻した`);
       break;
     }
 
-    case "swap":
-    case "swap_self": {
-      // 自身（召喚時 / 場の能力）と対象（壁属性など）の位置を入れ替える
+    case "swap": {
+      // 召喚した自身と、対象（隣接する壁属性）の位置を入れ替える
+      const t = targets[0];
       const me = s.board[side]?.[col]?.[idx];
-      const other = targets[0] ? findUnit(targets[0]) : null;
-      if (me && other && other.unit !== me) {
-        s.board[other.side][other.col][other.idx] = me;
-        s.board[side][col][idx] = other.unit;
-        say(`${me.name}が${other.unit.name}と位置を入れ替えた`);
+      const other = t ? s.board[t.side]?.[t.col]?.[t.idx] : null;
+      if (me && other) {
+        s.board[t.side][t.col][t.idx] = me;
+        s.board[side][col][idx] = other;
+        say(`${me.name}が${other.name}と位置を入れ替えた`);
       }
       break;
     }
 
     case "stun":
-      targetUnits().forEach(u => {
+      targets.forEach(t => {
+        const u = s.board[t.side]?.[t.col]?.[t.idx];
+        if (!u) return;
         u.acted = true; u.stunned = true; u.rotateDeg = -90;
         say(`${u.name}がスタンした`);
       });
       break;
 
     case "unrotate":
-      targetUnits().forEach(u => {
+      targets.forEach(t => {
+        const u = s.board[t.side]?.[t.col]?.[t.idx];
+        if (!u) return;
         u.rotateDeg = Math.min(0, (u.rotateDeg || 0) + 90);
         u.acted = false; u.stunned = false; u.actCount = 0;
         say(`${u.name}が行動可能に`);
@@ -261,31 +230,19 @@ export function applyAction(effect, targets, ctx, state) {
   return s;
 }
 
-// ===== コスト軽減 =====
-// 同種の軽減は重なるのが仕様（幼龍1体-1 / 2体-2 / 3体-3）。
-// effect.maxStack があればその体数まで。攻撃時など passive でない効果は数えない。
+// ===== コスト軽減（重複は無制限） =====
 export function calcPassiveCostReduction(card, side, board, grave = []) {
   let reduction = 0;
-  const units = (board[side] || []).flat().filter(Boolean);
-  const counted = new Set();
-  units.forEach(u => {
-    const e = u.effect;
-    if (e?.action !== "cost_minus_attr" || !isPassive(e)) return;
-    if (!attrList(e.filter).includes(card.attr)) return;
-    const signature = `${JSON.stringify(e.filter || {})}|${e.amount || 1}|${e.maxStack || ""}`;
-    if (counted.has(signature)) return;
-    counted.add(signature);
-    const stack = units.filter(x =>
-      x.effect?.action === "cost_minus_attr" && isPassive(x.effect) &&
-      JSON.stringify(x.effect.filter || {}) === JSON.stringify(e.filter || {}) &&
-      (x.effect.amount || 1) === (e.amount || 1) &&
-      (x.effect.maxStack || null) === (e.maxStack || null)).length;
-    reduction += Math.min(e.maxStack || 99, stack) * (e.amount || 1);
+  // 場にいる軽減持ち1体につき amount ずつ軽減（上限なし）
+  board[side].flat().forEach(u => {
+    const e = u?.effect;
+    if (e?.action !== "cost_minus_attr") return;
+    if (attrList(e.filter).includes(card.attr)) reduction += e.amount || 1;
   });
   // 手札のカード自身の効果: 墓地の指定属性の枚数ぶん軽減
-  if (card.effect?.action === "cost_minus_by_grave" && isPassive(card.effect)) {
+  if (card.effect?.action === "cost_minus_by_grave") {
     const attrs = attrList(card.effect.filter);
-    reduction += (grave || []).filter(c => attrs.includes(c.attr)).length * (card.effect.amount || 1);
+    reduction += grave.filter(c => attrs.includes(c.attr)).length;
   }
   return reduction;
 }
@@ -298,7 +255,7 @@ export function getEffectiveCost(card, side, board, grave) {
 export function calcForgeBonus(side, col, idx, board) {
   const adj = [board[side][col - 1]?.[idx], board[side][col + 1]?.[idx],
                board[side][col]?.[idx - 1], board[side][col]?.[idx + 1]];
-  return adj.some(u => u?.effect?.action === "forge_adj" && isPassive(u.effect)) ? 1 : 0;
+  return adj.some(u => u?.effect?.action === "forge_adj") ? 1 : 0;
 }
 
 // ===== ユニット生成 =====
@@ -340,3 +297,67 @@ export function shuffle(arr) {
   }
   return a;
 }
+
+// ===== 条件付き効果・場の状況で変わるATK =====
+function checkCondition(cond, ctx) {
+  const { unit, ci, ri, board, side, cost, hand } = ctx;
+  switch (cond.type) {
+    case "cost_gte": return cost >= cond.value;
+    case "cost_lte": return cost <= cond.value;
+    case "hand_gte": return hand.length >= cond.value;
+    case "hand_lte": return hand.length <= cond.value;
+    case "hp_lte":   return unit.hp <= cond.value;
+    case "hp_gte":   return unit.hp >= cond.value;
+    case "row_eq":   return ri + 1 === cond.value;
+    case "field_attr":
+      return board[side].flat().filter(u => u && u.attr === cond.value).length >= (cond.count || 1);
+    case "col_attr":
+      return board[side][ci].filter(u => u && u.attr === cond.value).length >= (cond.count || 1);
+    case "row_attr":
+      return board[side].map(c => c[ri]).filter(u => u && u.attr === cond.value).length >= (cond.count || 1);
+    default: return false;
+  }
+}
+
+function applyCondEffect(effect, unit) {
+  switch (effect.type) {
+    case "atk_up":    unit.atk += effect.value; break;
+    case "vrange_up": unit.vRange += effect.value; break;
+    case "hp_up":     unit.hp = Math.min(unit.maxHp, unit.hp + effect.value); break;
+    case "tag_add":   if (!unit.tags.includes(effect.value)) unit.tags.push(effect.value); break;
+    default: break;
+  }
+}
+
+// 行動のたびに再計算（基礎値 + 一時強化 + 場の状況 + 条件付き効果）
+export function applyConditionals(state, side) {
+  ["blue", "red"].forEach(s => {
+    const cost = s === "blue" ? state.playerCost : state.aiCost;
+    const hand = (s === "blue" ? state.playerHand : state.aiHand) || [];
+
+    state.board[s].forEach((col, ci) => col.forEach((unit, ri) => {
+      if (!unit) return;
+      const fieldAtk = unit.effect?.action === "atk_plus_by_field";
+      if (!unit.conditional && !fieldAtk) return;
+
+      unit.atk    = (unit.baseAtk ?? unit.atk) + (unit.atkTempUp || 0);
+      unit.vRange = unit.baseVRange ?? unit.vRange;
+      unit.tags   = [...(unit.baseTags || unit.tags || [])];
+
+      // 龍王: 場の他の指定属性1体につきATK+amount
+      if (fieldAtk) {
+        const attrs = attrList(unit.effect.filter);
+        const n = state.board[s].flat().filter(u => u && u !== unit && attrs.includes(u.attr)).length;
+        unit.atk += n * (unit.effect.amount || 1);
+      }
+
+      const list = Array.isArray(unit.conditional) ? unit.conditional
+        : unit.conditional ? [unit.conditional] : [];
+      list.forEach(({ condition, effect }) => {
+        if (checkCondition(condition, { unit, ci, ri, board: state.board, side: s, cost, hand }))
+          applyCondEffect(effect, unit);
+      });
+    }));
+  });
+  return state;
+                           }
