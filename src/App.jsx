@@ -1,201 +1,294 @@
 import { useState, useEffect, useRef } from 'react';
-import { INITIAL_CARDS } from './constants/cards.js';
+import { INITIAL_CARDS, CORE_CARD } from './constants/cards.js';
 import { useBattle } from './hooks/useBattle.js';
 import { usePVP } from './hooks/usePVP.js';
 import { LobbyScreen } from './screens/LobbyScreen.jsx';
 import { BattleScreen } from './screens/BattleScreen.jsx';
 import { DeckScreen } from './screens/DeckScreen.jsx';
 import { DexScreen } from './screens/DexScreen.jsx';
+import { SkinScreen } from './screens/SkinScreen.jsx';
 import { makeUnitFromCard } from './engine/effects.js';
-import { buildDeck } from './engine/battle.js';
-import { CORE_CARD } from './constants/cards.js';
-import { getGeneratorCost } from './constants/index.js';
+import { buildDeck, applyTurnStart } from './engine/battle.js';
+import { getDeckSkins, getOwnedSkins } from './skins/skinManager.js';
 
-function buildInitialBattleState(cardPool, deckCounts, playerGenerator) {
-  const pDeck = buildDeck(cardPool, deckCounts);
-  const aiCounts = {};
-  cardPool.forEach(c => (aiCounts[c.id] = 2));
-  const rDeck = buildDeck(cardPool, aiCounts);
-  const pHand = pDeck.splice(0, 4);
-  const rHand = rDeck.splice(0, 4);
-  const board = { blue: [[], [], []], red: [[], [], []] };
-  board.blue[1] = [{ ...makeUnitFromCard(CORE_CARD), uid: "core-blue" }];
-  board.red[1]  = [{ ...makeUnitFromCard(CORE_CARD), uid: "core-red" }];
-  const gained = getGeneratorCost(playerGenerator, 1);
-  return {
-    board,
-    playerDeck: pDeck, aiDeck: rDeck,
-    playerHand: pHand, aiHand: rHand,
-    playerCost: gained, aiCost: 0,
-    playerGrave: [], aiGrave: [],
-    turn: 1, active: "blue", firstPlayer: "blue",
-    playerGenerator, aiGenerator: "water",
-    playerNextDiscount: null, aiNextDiscount: null, guestSetup: false,
-    mode: "pvp", selectedUnit: null, selectedSpell: null,
-    log: ["バトル開始！"], gameOver: null,
-  };
+const DECK_SIZE = 15;
+
+// 相手の不在秒数のしきい値
+const ABSENT_NOTICE = 10;   // 「確認中」を表示
+const ABSENT_GONE = 30;     // 「切断」と表示
+const ABSENT_CLAIM = 60;    // 勝利して終了できる
+
+function loadActiveDeck() {
+  try {
+    const saved = localStorage.getItem("activeDeck");
+    return saved ? JSON.parse(saved) : null;
+  } catch { return null; }
 }
 
 export default function App() {
   const [cardPool, setCardPool] = useState(INITIAL_CARDS);
-  const [deckCounts, setDeckCounts] = useState(() => {
-    // 初期デッキは上限どおり30枚（基本カード各1枚）
-    const o = {};
-    INITIAL_CARDS.forEach(c => (o[c.id] = 0));
-    [...INITIAL_CARDS.slice(0, 28).map(c => c.id), 34, 36].forEach(id => (o[id] = 1));
-    return o;
-  });
-  const [playerGenerator, setPlayerGenerator] = useState("water");
   const [cardImages, setCardImages] = useState({});
   const [screen, setScreen] = useState("lobby");
+  const [activeDeck, setActiveDeck] = useState(() => loadActiveDeck());
 
+  const deckCounts = activeDeck?.counts || { 1: DECK_SIZE };
+  const playerGenerator = activeDeck?.generator || "water";
+  const deckName = activeDeck?.name || "noname";
   const deckTotal = Object.values(deckCounts).reduce((a, b) => a + b, 0);
+
+  function deckOk() {
+    // 保存デッキが存在しないカードIDを指していても、実際に組める枚数で判定する
+    const validTotal = cardPool.reduce(
+      (a, c) => a + Math.max(0, deckCounts[c.id] || 0), 0);
+    if (validTotal !== DECK_SIZE) {
+      alert(`デッキが${validTotal}枚です。${DECK_SIZE}枚ちょうどにしてください`);
+      return false;
+    }
+    return true;
+  }
+
+  function handleActiveDeckChange(deck) {
+    setActiveDeck(deck);
+    localStorage.setItem("activeDeck", JSON.stringify(deck));
+  }
+
+  // ---- スキン付与ヘルパー（PVP用） ----
+  function withSkins(cards) {
+    const owned = getOwnedSkins();
+    const ds = getDeckSkins();
+    const idx = {};
+    return cards.map(c => {
+      const i = idx[c.id] || 0;
+      idx[c.id] = i + 1;
+      const sid = ds[`${deckName}-${c.id}-${i}`];
+      return { ...c, skin: sid ? owned.find(s => s.instanceId === sid) || null : null };
+    });
+  }
+  function coreSkin() {
+    const sid = getDeckSkins()[`${deckName}-core-0`];
+    return sid ? getOwnedSkins().find(s => s.instanceId === sid) || null : null;
+  }
+
+  // ---- バトル ----
+  const pushStateRef = useRef(null);
+  const battleRef = useRef(null);
+
+  function handleAction() {
+    setTimeout(() => {
+      if (pushStateRef.current && battleRef.current?.mode === "pvp") {
+        // 選択状態はローカルなものなので相手へ送らない
+        // （決着 gameOver も含め、操作のたびに最新状態が送られる）
+        pushStateRef.current({
+          ...battleRef.current,
+          selectedUnit: null, selectedSpell: null,
+          selectedGrowth: null, selectedAbility: null,
+        });
+      }
+    }, 10);
+  }
 
   const {
     battle, confirmLeave,
-    startBattle, requestBack, leaveToLobby, endTurn,
-    handleCellClick, handleSummon,
+    startBattle, requestBack, leaveToLobby, endTurn, nextPhase,
+    handleCellClick, handleSummon, handleGrowthSelect, handleAbility,
     setConfirmLeave, setBattle,
-  } = useBattle(cardPool, deckCounts, playerGenerator);
+  } = useBattle(
+    cardPool, deckCounts, playerGenerator, handleAction,
+    getDeckSkins(), getOwnedSkins(), deckName
+  );
+  battleRef.current = battle;
 
-  const lastSyncedRef = useRef(null);
-  const stripSelection = st => st && ({ ...st, selectedUnit: null, selectedSpell: null });
-  const stateHash = st => { try { return JSON.stringify(stripSelection(st)); } catch { return null; } };
-
+  // ---- PVP ----
   function handlePVPStateUpdate(newState) {
     if (newState) {
-      lastSyncedRef.current = stateHash(newState); // 受信した状態は送信し返さない
-      setBattle(newState);
-      setScreen(s => (s === "battle" ? s : "battle"));
+      // 受信した状態は送信し返さない（push は自分の操作時のみ）
+      setBattle({
+        ...newState,
+        selectedUnit: null, selectedSpell: null,
+        selectedGrowth: null, selectedAbility: null,
+      });
+      setScreen("battle");
     }
   }
 
   const {
     roomId, inputRoomId, setInputRoomId,
-    pvpRole, pvpStatus, error,
+    pvpRole, pvpStatus, error, absentSec,
     createRoom, joinRoom, pushState, leaveRoom,
   } = usePVP(handlePVPStateUpdate);
 
-  // ホスト側: pvpStatusがplayingになったらバトル画面へ
+  useEffect(() => { pushStateRef.current = pushState; }, [pushState]);
+
   useEffect(() => {
-    if (pvpStatus === "playing") setScreen("battle");
+    if (pvpStatus === "playing" && screen !== "battle") setScreen("battle");
   }, [pvpStatus]);
 
-  // PVP同期: 自分の手番中の変更と決着（gameOver）を相手へ送る。
-  // ターン終了だけでなく、コア破壊や判定勝ちもその場で伝わる。
-  useEffect(() => {
-    if (!battle || battle.mode !== "pvp" || !pvpRole) return;
-    const myColor = pvpRole === "host" ? "blue" : "red";
-    const hash = stateHash(battle);
-    if (!hash || hash === lastSyncedRef.current) return;
-    if (battle.active !== myColor && !battle.gameOver) return;
-    lastSyncedRef.current = hash;
-    pushState(stripSelection(battle)).then(ok => {
-      if (!ok && lastSyncedRef.current === hash) lastSyncedRef.current = null;
-    });
-  }, [battle, pvpRole]);
+  const roomBusyRef = useRef(false); // 部屋作成/入室の二重実行防止
 
   async function handleCreateRoom() {
-    if (deckTotal === 0) return;
-    const initialState = buildInitialBattleState(cardPool, deckCounts, playerGenerator);
-    const id = await createRoom(initialState);
-    if (id) {
-      lastSyncedRef.current = stateHash(initialState);
-      setBattle(initialState);
+    if (roomBusyRef.current || !deckOk()) return;
+    roomBusyRef.current = true;
+    try {
+      const pDeck = withSkins(buildDeck(cardPool, deckCounts));
+      const rDeck = buildDeck(cardPool, deckCounts);
+      const pHand = pDeck.splice(0, 4);
+      const rHand = rDeck.splice(0, 4);
+      const board = { blue: [[], [], []], red: [[], [], []] };
+      board.blue[1] = [{ ...makeUnitFromCard(CORE_CARD), uid: "core-blue", atk: 0, skin: coreSkin() }];
+      board.red[1]  = [{ ...makeUnitFromCard(CORE_CARD), uid: "core-red",  atk: 0 }];
+      let state = {
+        board,
+        playerDeck: pDeck, aiDeck: rDeck,
+        playerHand: pHand, aiHand: rHand,
+        playerCost: 0, aiCost: 0,
+        playerGrave: [], aiGrave: [],
+        turn: 1, active: "blue", firstPlayer: "blue",
+        playerGenerator, aiGenerator: "water",
+        mode: "pvp", phase: "summon",
+        selectedUnit: null, selectedSpell: null, selectedGrowth: null, selectedAbility: null,
+        log: ["バトル開始！"], gameOver: null,
+      };
+      state = applyTurnStart(state, "blue", playerGenerator);
+      const id = await createRoom(state);
+      if (id) {
+        // 購読中にゲスト入室済みの新しい状態を受信していたら巻き戻さない
+        setBattle(prev => (prev?.mode === "pvp" && (prev.rev || 0) > 0 ? prev : state));
+      }
+    } finally {
+      roomBusyRef.current = false;
     }
   }
 
   async function handleJoinRoom(id) {
-    if (deckTotal === 0) return;
-    // ゲスト自身のデッキと発電機を red 側に反映してから入室する
-    const buildGuestState = state => {
-      const rDeck = buildDeck(cardPool, deckCounts);
-      const rHand = rDeck.splice(0, 4);
-      return {
-        ...state,
-        aiDeck: rDeck, aiHand: rHand, aiCost: 0, aiGrave: [],
-        aiGenerator: playerGenerator, aiNextDiscount: null,
-        guestSetup: true, firstPlayer: "blue",
-      };
-    };
-    const state = await joinRoom(id, buildGuestState);
-    if (state) {
-      lastSyncedRef.current = stateHash(state);
-      setBattle({ ...state, firstPlayer: "blue" });
-      setScreen("battle");
+    if (roomBusyRef.current || !deckOk()) return;
+    roomBusyRef.current = true;
+    try {
+      const myDeck = withSkins(buildDeck(cardPool, deckCounts));
+      const myHand = myDeck.splice(0, 4);
+      const state = await joinRoom(id, myDeck, myHand, playerGenerator, coreSkin());
+      if (state) {
+        const cs = coreSkin();
+        if (cs && state.board?.red?.[1]?.[0]) state.board.red[1][0].skin = cs;
+        const guestState = {
+          ...state, aiGenerator: playerGenerator, firstPlayer: "blue",
+          selectedUnit: null, selectedSpell: null, selectedGrowth: null, selectedAbility: null,
+        };
+        // 購読中にホストの初手を受信済みなら、古い入室直後の状態で上書きしない
+        setBattle(prev => (prev?.mode === "pvp" && (prev.rev || 0) > (guestState.rev || 0)
+          ? prev
+          : guestState));
+        setScreen("battle");
+      }
+    } finally {
+      roomBusyRef.current = false;
     }
   }
 
   function handleRequestBack() {
-    if (battle && !battle.gameOver) { requestBack(); return; } // 確認モーダルを出す
+    if (battle && !battle.gameOver) { setConfirmLeave(true); return; }
     handleLeaveToLobby();
   }
-
   function handleLeaveToLobby() {
-    if (battle?.mode === "pvp") leaveRoom();
+    if (battle?.mode === "pvp") leaveRoom(!!battle.gameOver);
     leaveToLobby();
     setScreen("lobby");
   }
+  
+  function handleCancelRoom() {
+    leaveRoom();
+    leaveToLobby();
+  }
 
-  function incCount(id) {
-    setDeckCounts(p => {
-      const total = Object.values(p).reduce((a, b) => a + b, 0);
-      return total < 30 ? { ...p, [id]: (p[id] || 0) + 1 } : p;
-    });
-  }
-  function decCount(id) {
-    setDeckCounts(p => ({ ...p, [id]: Math.max(0, (p[id] || 0) - 1) }));
-  }
+  // ---- カード管理 ----
+  const nextCardIdRef = useRef(null);
   function addCard(data) {
-    const id = Math.max(0, ...cardPool.map(c => typeof c.id === "number" ? c.id : 0)) + 1;
-    setCardPool(p => [...p, { id, ...data }]);
-    setDeckCounts(p => {
-      const total = Object.values(p).reduce((a, b) => a + b, 0);
-      return { ...p, [id]: total < 30 ? 1 : 0 };
-    });
+    // 削除したカードのIDを再利用しない（デッキ/スキンの参照先が変わるため）
+    if (nextCardIdRef.current == null) {
+      nextCardIdRef.current =
+        Math.max(0, ...cardPool.map(c => typeof c.id === "number" ? c.id : 0)) + 1;
+    }
+    const id = nextCardIdRef.current++;
+    setCardPool(p => [...p, { ...data, id }]);
   }
-  function editCard(id, data) {
-    setCardPool(p => p.map(c => c.id === id ? { ...c, ...data } : c));
-  }
-  function deleteCard(id) {
-    setCardPool(p => p.filter(c => c.id !== id));
-    setDeckCounts(p => { const n = { ...p }; delete n[id]; return n; });
-  }
+  function editCard(id, data) { setCardPool(p => p.map(c => c.id === id ? { ...c, ...data } : c)); }
+  function deleteCard(id) { setCardPool(p => p.filter(c => c.id !== id)); }
   function handleImageUpload(cardId, dataUrl) {
     setCardImages(p => ({ ...p, [cardId]: dataUrl }));
     setCardPool(p => p.map(c => c.id === cardId ? { ...c, image: dataUrl } : c));
   }
 
-  const myColor = pvpRole === "host" ? "blue" : "red";
-  const isPVPMyTurn = !battle || battle.mode !== "pvp" || battle.active === myColor;
+  // ---- 画面 ----
+  const myColor = pvpRole === "guest" ? "red" : "blue";
+  const isPvp = battle?.mode === "pvp";
+  const myTurn = !isPvp || battle.active === myColor;
 
-  if (screen === "battle" && battle) {
+  function claimWin() {
+    setBattle(prev => prev
+      ? { ...prev, gameOver: myColor, log: [...prev.log, "相手の切断により勝利"] }
+      : prev);
+    setTimeout(handleAction, 100);
+  }
+
+  if (screen === "battle") {
+    if (!battle) {
+      return (
+        <div className="min-h-screen bg-white text-black flex items-center justify-center text-xs font-bold">
+          バトルをロード中…
+        </div>
+      );
+    }
+
+    const showAbsent = isPvp && !battle.gameOver && absentSec >= ABSENT_NOTICE;
     return (
-      <BattleScreen
-        battle={battle} confirmLeave={confirmLeave}
-        onRequestBack={handleRequestBack}
-        onLeaveToLobby={handleLeaveToLobby}
-        onEndTurn={() => { if (isPVPMyTurn) endTurn(battle.active); }}
-        onCellClick={battle.mode === "pvp"
-          ? (row, col, extra) => { if (isPVPMyTurn) handleCellClick(row, col, extra); }
-          : handleCellClick}
-        onSummon={battle.mode === "pvp"
-          ? (hi, row, col) => { if (isPVPMyTurn) handleSummon(hi, row, col); }
-          : handleSummon}
-        onSetConfirmLeave={setConfirmLeave}
-        cardImages={cardImages}
-        pvpRole={pvpRole}
-        pvpStatus={pvpStatus}
-        pvpError={error}
-      />
+      <>
+        <BattleScreen
+          battle={battle} confirmLeave={confirmLeave}
+          onRequestBack={handleRequestBack}
+          onLeaveToLobby={handleLeaveToLobby}
+          onEndTurn={() => { if (myTurn) endTurn(battle.active); }}
+          onNextPhase={() => { if (myTurn) nextPhase(battle.active, battle.phase || "summon"); }}
+          onAbility={isPvp ? () => { if (myTurn) handleAbility(); } : handleAbility}
+          onCellClick={isPvp
+            ? (row, col, extra) => { if (myTurn || row === -1) handleCellClick(row, col, extra); }
+            : handleCellClick}
+          onSummon={isPvp ? (hi, row, col) => { if (myTurn) handleSummon(hi, row, col); } : handleSummon}
+          onGrowthSelect={isPvp ? hi => { if (myTurn) handleGrowthSelect(hi); } : handleGrowthSelect}
+          onSetConfirmLeave={setConfirmLeave}
+          cardImages={cardImages}
+          pvpRole={pvpRole}
+        />
+        {isPvp && error && (
+          <div className="fixed top-0 left-0 right-0 z-[61] pointer-events-none">
+            <div className="mx-auto max-w-sm bg-red-700 text-white text-xs text-center py-2 px-3">
+              {error}
+            </div>
+          </div>
+        )}
+        {showAbsent && (
+          <div className={`fixed ${error ? "top-8" : "top-0"} left-0 right-0 z-[60] pointer-events-none`}>
+            <div className="mx-auto max-w-sm bg-black text-white text-xs text-center py-2 px-3">
+              {absentSec < ABSENT_GONE
+                ? `相手の接続を確認中…（${absentSec}秒）`
+                : `相手が切断しました。復帰を待っています（${absentSec}秒）`}
+              {absentSec >= ABSENT_CLAIM && (
+                <button
+                  onClick={claimWin}
+                  className="pointer-events-auto ml-2 bg-white text-black font-bold px-2 py-0.5">
+                  勝利して終了
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </>
     );
   }
+
   if (screen === "deck") {
     return (
       <DeckScreen
-        cardPool={cardPool} deckCounts={deckCounts} deckTotal={deckTotal}
-        playerGenerator={playerGenerator} setPlayerGenerator={setPlayerGenerator}
-        onInc={incCount} onDec={decCount}
+        cardPool={cardPool} cardImages={cardImages}
+        activeDeck={activeDeck} onActiveDeckChange={handleActiveDeckChange}
         onBack={() => setScreen("lobby")}
       />
     );
@@ -203,33 +296,33 @@ export default function App() {
   if (screen === "dex") {
     return (
       <DexScreen
-        cardPool={cardPool}
+        cardPool={cardPool} cardImages={cardImages}
         onAddCard={addCard} onEditCard={editCard} onDeleteCard={deleteCard}
-        onBack={() => setScreen("lobby")}
-        onImageUpload={handleImageUpload}
+        onBack={() => setScreen("lobby")} onImageUpload={handleImageUpload}
       />
     );
   }
+  if (screen === "skins") return <SkinScreen onBack={() => setScreen("lobby")}/>;
+
   return (
     <LobbyScreen
       playerGenerator={playerGenerator}
-      setPlayerGenerator={setPlayerGenerator}
+      setPlayerGenerator={gen => handleActiveDeckChange({ ...activeDeck, generator: gen })}
       deckTotal={deckTotal}
       onStart={mode => {
-        if (deckTotal === 0 || pvpStatus === "waiting" || pvpStatus === "playing") return;
-        startBattle(mode); setScreen("battle");
+        if (mode === "pvp") { setScreen("battle"); return; } // 対戦画面へ戻るだけ
+        // PVP待機中/対戦中・部屋作成/入室中は他のモードを開始しない
+        if (roomBusyRef.current || pvpStatus === "waiting" || pvpStatus === "playing") return;
+        if (!deckOk()) return;
+        startBattle(mode);
+        setScreen("battle");
       }}
-      onCancelRoom={async () => { await leaveRoom(); setBattle(null); }}
-      onResumePVP={() => setScreen("battle")}
       onNav={setScreen}
       onCreateRoom={handleCreateRoom}
       onJoinRoom={handleJoinRoom}
-      pvpStatus={pvpStatus}
-      pvpRole={pvpRole}
-      roomId={roomId}
-      error={error}
-      inputRoomId={inputRoomId}
-      setInputRoomId={setInputRoomId}
+      pvpStatus={pvpStatus} pvpRole={pvpRole} roomId={roomId} error={error}
+      inputRoomId={inputRoomId} setInputRoomId={setInputRoomId}
+      onCancelRoom={handleCancelRoom}
     />
   );
 }
